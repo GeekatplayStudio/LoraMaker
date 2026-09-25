@@ -57,6 +57,8 @@ def test_api_system_presets():
     assert "presets" in data
     preset_ids = [p["id"] for p in data["presets"]]
     assert "photoreal_portrait" in preset_ids
+    from app.core.architectures import ARCHITECTURE_BY_ID
+    assert all(p["recommended_base"] in ARCHITECTURE_BY_ID for p in data["presets"])
     assert "anime_manga" in preset_ids
     assert "vintage_cartoon" in preset_ids
     assert "stylized_3d" in preset_ids

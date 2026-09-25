@@ -1,295 +1,360 @@
-"""User Configuration & Storage Management Service
-Geekatplay Studio - Vladimir Chopine
-Repository: https://github.com/GeekatplayStudio/LoraMaker.git
+"""User configuration & storage management.
 
-Allows the user to specify custom base model directories, dedicated download folders,
-ComfyUI installations, and Kohya paths. Automatically sets HF_HOME and TORCH_HOME
-to user-specified folders to prevent C: drive exhaustion and duplicate downloads.
+Persists user-chosen paths (model folders, ComfyUI root, kohya sd-scripts root,
+Ollama host) in ``user_settings.json`` next to the application.  Nothing in
+this module assumes a particular drive letter or operating system; when
+nothing is configured the studio falls back to ``<repo>/models`` and tries to
+auto-detect common ComfyUI / kohya installations.
 """
 
-import os
+from __future__ import annotations
+
 import json
-import shutil
 import logging
+import os
+import platform
+import shutil
+import string
+import sys
 from pathlib import Path
-from typing import Dict, Any, List, Optional
+from typing import Any, Dict, List, Optional
+
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
+MODEL_SUBFOLDERS = ("checkpoints", "unet", "diffusion_models", "clip", "text_encoders", "vae", "loras")
+MODEL_EXTENSIONS = (".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".gguf", ".sft")
+
+
 class SettingsService:
     SETTINGS_FILE = settings.BASE_DIR / "user_settings.json"
 
+    # ------------------------------------------------------------------ helpers
+    @staticmethod
+    def _norm(p: Optional[str | Path]) -> str:
+        if not p:
+            return ""
+        path = Path(str(p).strip())
+        try:
+            return str(path.resolve()) if path.exists() else str(path)
+        except Exception:
+            return str(path)
+
     @classmethod
-    def get_user_settings(cls) -> Dict[str, Any]:
-        """Loads persisted user settings or returns intelligent defaults."""
-        data = {}
+    def _read_file(cls) -> Dict[str, Any]:
         if cls.SETTINGS_FILE.exists():
             try:
-                data = json.loads(cls.SETTINGS_FILE.read_text(encoding="utf-8"))
-            except Exception as e:
-                logger.warning(f"Failed to read user_settings.json: {e}")
+                return json.loads(cls.SETTINGS_FILE.read_text(encoding="utf-8"))
+            except Exception as exc:
+                logger.warning("Failed to read %s: %s", cls.SETTINGS_FILE, exc)
+        return {}
 
-        comfy_root = Path(data.get("COMFYUI_ROOT", str(settings.COMFYUI_ROOT)))
-        models_dir = Path(data.get("MODELS_DIR", str(comfy_root / "models" if comfy_root.exists() else Path("D:/ComfyUI/ComfyUI/models"))))
-        download_dir = Path(data.get("DOWNLOAD_DIR", str(models_dir)))
-        kohya_root = Path(data.get("KOHYA_ROOT", str(settings.KOHYA_ROOT)))
-        kohya_fallback = Path(data.get("KOHYA_FALLBACK_ROOT", str(settings.KOHYA_FALLBACK_ROOT)))
-        ollama_host = data.get("OLLAMA_HOST", settings.OLLAMA_HOST)
+    @staticmethod
+    def _candidate_roots() -> List[Path]:
+        """Places where people commonly install ComfyUI / kohya on any OS."""
+        roots: List[Path] = [Path.home(), Path.home() / "Documents", Path.home() / "Desktop", settings.BASE_DIR.parent]
+        if platform.system() == "Windows":
+            for letter in string.ascii_uppercase:
+                drive = Path(f"{letter}:/")
+                if drive.exists():
+                    roots.append(drive)
+                    roots.append(drive / "AI")
+                    roots.append(drive / "Projects")
+        else:
+            roots.extend([Path("/opt"), Path("/srv"), Path("/workspace"), Path("/data")])
+        return [r for r in roots if r.exists()]
 
-        # Multi-location model directories support
-        raw_extra = data.get("EXTRA_MODEL_PATHS", [])
-        extra_paths = []
-        if isinstance(raw_extra, list):
-            for ep in raw_extra:
-                if ep and isinstance(ep, str) and ep.strip():
-                    p_obj = Path(ep.strip())
-                    p_str = str(p_obj.resolve()) if p_obj.exists() else str(p_obj)
-                    p_primary = str(models_dir.resolve()) if models_dir.exists() else str(models_dir)
-                    if p_str not in extra_paths and p_str.lower() != p_primary.lower():
-                        extra_paths.append(p_str)
+    @classmethod
+    def autodetect(cls) -> Dict[str, Any]:
+        """Best-effort discovery of a ComfyUI models folder and a kohya sd-scripts checkout."""
+        found: Dict[str, Any] = {"comfyui_root": None, "models_dir": None, "kohya_root": None, "kohya_python": None}
+        comfy_names = ("ComfyUI", "ComfyUI_windows_portable/ComfyUI", "comfyui", "StabilityMatrix/Packages/ComfyUI")
+        kohya_names = ("kohya_ss/sd-scripts", "sd-scripts", "kohya_ss", "fluxgym/sd-scripts", "lora-training/fluxgym/sd-scripts", "ComfyUI/lora-training/fluxgym/sd-scripts")
+        for root in cls._candidate_roots():
+            if not found["comfyui_root"]:
+                for name in comfy_names:
+                    cand = root / name
+                    if (cand / "models" / "checkpoints").is_dir():
+                        found["comfyui_root"] = str(cand.resolve())
+                        found["models_dir"] = str((cand / "models").resolve())
+                        break
+            if not found["kohya_root"]:
+                for name in kohya_names:
+                    cand = root / name
+                    if cand.is_dir():
+                        script_root = cand if (cand / "library").is_dir() else cand / "sd-scripts"
+                        if (script_root / "library").is_dir():
+                            found["kohya_root"] = str(script_root.resolve())
+                            found["kohya_python"] = cls.find_kohya_python(script_root)
+                            break
+            if found["comfyui_root"] and found["kohya_root"]:
+                break
+        return found
 
-        all_model_paths = [str(models_dir.resolve()) if models_dir.exists() else str(models_dir)]
-        for ep in extra_paths:
-            if ep not in all_model_paths:
-                all_model_paths.append(ep)
+    @staticmethod
+    def find_kohya_python(script_root: Path) -> Optional[str]:
+        """Look for a virtual environment next to a kohya checkout that can import sd-scripts."""
+        exe = "python.exe" if platform.system() == "Windows" else "python"
+        sub = "Scripts" if platform.system() == "Windows" else "bin"
+        candidates = []
+        for base in (script_root, script_root.parent, script_root.parent.parent):
+            for venv_name in ("venv", "env", ".venv", "kohya_venv"):
+                candidates.append(base / venv_name / sub / exe)
+        for cand in candidates:
+            if cand.is_file():
+                return str(cand)
+        return None
 
-        # Drive free space monitoring across ALL configured model directories
-        probe_paths = [models_dir, download_dir, Path("C:/"), Path("D:/")]
-        for ep in extra_paths:
-            probe_paths.append(Path(ep))
-        drives_info = cls._get_drives_space(probe_paths)
+    # ------------------------------------------------------------------ public
+    @classmethod
+    def get_user_settings(cls) -> Dict[str, Any]:
+        data = cls._read_file()
 
+        comfy_root_raw = data.get("COMFYUI_ROOT") or (str(settings.COMFYUI_ROOT) if settings.COMFYUI_ROOT else "")
+        models_dir_raw = data.get("MODELS_DIR") or (str(settings.MODELS_DIR) if settings.MODELS_DIR else "")
+        if not models_dir_raw:
+            if comfy_root_raw and (Path(comfy_root_raw) / "models").is_dir():
+                models_dir_raw = str(Path(comfy_root_raw) / "models")
+            else:
+                models_dir_raw = str(settings.BASE_DIR / "models")
+        download_dir_raw = data.get("DOWNLOAD_DIR") or models_dir_raw
+        kohya_root_raw = data.get("KOHYA_ROOT") or (str(settings.KOHYA_ROOT) if settings.KOHYA_ROOT else "")
+        kohya_python_raw = data.get("KOHYA_PYTHON") or (str(settings.KOHYA_PYTHON) if settings.KOHYA_PYTHON else "")
+        ollama_host = data.get("OLLAMA_HOST") or settings.OLLAMA_HOST
+
+        comfy_root = cls._norm(comfy_root_raw)
+        models_dir = cls._norm(models_dir_raw)
+        download_dir = cls._norm(download_dir_raw)
+        kohya_root = cls._norm(kohya_root_raw)
+        kohya_python = cls._norm(kohya_python_raw)
+
+        extra_paths: List[str] = []
+        for ep in data.get("EXTRA_MODEL_PATHS", []) or []:
+            if isinstance(ep, str) and ep.strip():
+                val = cls._norm(ep)
+                if val.lower() != models_dir.lower() and val not in extra_paths:
+                    extra_paths.append(val)
+
+        all_model_paths = [models_dir] + [p for p in extra_paths if p != models_dir]
+
+        probe = [Path(models_dir), Path(download_dir), settings.BASE_DIR] + [Path(p) for p in extra_paths]
         return {
             "success": True,
-            "COMFYUI_ROOT": str(comfy_root.resolve()) if comfy_root.exists() else str(comfy_root),
-            "MODELS_DIR": str(models_dir.resolve()) if models_dir.exists() else str(models_dir),
+            "COMFYUI_ROOT": comfy_root,
+            "MODELS_DIR": models_dir,
             "EXTRA_MODEL_PATHS": extra_paths,
             "ALL_MODEL_PATHS": all_model_paths,
-            "DOWNLOAD_DIR": str(download_dir.resolve()) if download_dir.exists() else str(download_dir),
-            "KOHYA_ROOT": str(kohya_root.resolve()) if kohya_root.exists() else str(kohya_root),
-            "KOHYA_FALLBACK_ROOT": str(kohya_fallback.resolve()) if kohya_fallback.exists() else str(kohya_fallback),
+            "DOWNLOAD_DIR": download_dir,
+            "KOHYA_ROOT": kohya_root,
+            "KOHYA_PYTHON": kohya_python,
             "OLLAMA_HOST": ollama_host,
+            "PROJECTS_DIR": str(settings.DEFAULT_PROJECTS_DIR),
             "paths_status": {
-                "comfyui_exists": comfy_root.is_dir(),
-                "models_dir_exists": models_dir.is_dir(),
-                "download_dir_exists": download_dir.is_dir(),
-                "kohya_root_exists": kohya_root.is_dir(),
-                "kohya_fallback_exists": kohya_fallback.is_dir(),
+                "comfyui_exists": bool(comfy_root) and Path(comfy_root).is_dir(),
+                "models_dir_exists": Path(models_dir).is_dir(),
+                "download_dir_exists": Path(download_dir).is_dir(),
+                "kohya_root_exists": bool(kohya_root) and (Path(kohya_root) / "library").is_dir(),
+                "kohya_python_exists": bool(kohya_python) and Path(kohya_python).is_file(),
             },
-            "drives": drives_info,
-            "is_customized": cls.SETTINGS_FILE.exists()
+            "drives": cls._get_drives_space(probe),
+            "is_customized": cls.SETTINGS_FILE.exists(),
+            "platform": platform.system(),
         }
 
     @classmethod
     def get_all_model_directories(cls) -> List[Path]:
-        """Returns all configured model directory Paths that exist on disk."""
+        """All configured model roots that exist on disk (primary first)."""
         current = cls.get_user_settings()
-        roots = []
+        roots: List[Path] = []
         seen = set()
-        candidates = current.get("ALL_MODEL_PATHS", [current["MODELS_DIR"]]) + [current["DOWNLOAD_DIR"]]
-        for c in candidates:
+        for c in current.get("ALL_MODEL_PATHS", []) + [current["DOWNLOAD_DIR"]]:
             if not c:
                 continue
             p = Path(c)
-            if p.exists() and p.is_dir():
-                resolved = p.resolve()
-                if str(resolved) not in seen:
-                    seen.add(str(resolved))
-                    roots.append(resolved)
+            if p.is_dir():
+                key = str(p.resolve()).lower()
+                if key not in seen:
+                    seen.add(key)
+                    roots.append(p.resolve())
         return roots
 
     @classmethod
+    def get_comfyui_lora_dir(cls) -> Optional[Path]:
+        current = cls.get_user_settings()
+        candidates = []
+        if current["COMFYUI_ROOT"]:
+            candidates.append(Path(current["COMFYUI_ROOT"]) / "models" / "loras")
+        for root in cls.get_all_model_directories():
+            candidates.append(root / "loras")
+        for c in candidates:
+            if c.is_dir():
+                return c
+        return None
+
+    @classmethod
     def add_model_path(cls, path_to_add: str) -> Dict[str, Any]:
-        """Adds a new model folder location and persists."""
-        p_clean = Path(path_to_add.strip())
-        resolved_str = str(p_clean.resolve()) if p_clean.exists() else str(p_clean)
+        val = cls._norm(path_to_add)
         current = cls.get_user_settings()
         extras = list(current.get("EXTRA_MODEL_PATHS", []))
-        if resolved_str.lower() != current["MODELS_DIR"].lower() and resolved_str not in extras:
-            extras.append(resolved_str)
+        if val and val.lower() != current["MODELS_DIR"].lower() and val not in extras:
+            extras.append(val)
         return cls.save_user_settings({"EXTRA_MODEL_PATHS": extras})
 
     @classmethod
     def remove_model_path(cls, path_to_remove: str) -> Dict[str, Any]:
-        """Removes a model folder location from EXTRA_MODEL_PATHS and persists."""
-        p_clean = Path(path_to_remove.strip())
-        target = str(p_clean.resolve()) if p_clean.exists() else str(p_clean)
+        target = cls._norm(path_to_remove).lower()
         current = cls.get_user_settings()
-        extras = [ep for ep in current.get("EXTRA_MODEL_PATHS", []) if ep.lower() != target.lower() and ep.lower() != str(p_clean).lower()]
+        extras = [ep for ep in current.get("EXTRA_MODEL_PATHS", []) if ep.lower() != target and ep.lower() != path_to_remove.strip().lower()]
         return cls.save_user_settings({"EXTRA_MODEL_PATHS": extras})
 
     @classmethod
     def save_user_settings(cls, new_settings: Dict[str, Any]) -> Dict[str, Any]:
-        """Saves user settings to user_settings.json and updates runtime environment variables."""
         current = cls.get_user_settings()
-        
+
         extra_paths = new_settings.get("EXTRA_MODEL_PATHS", current.get("EXTRA_MODEL_PATHS", []))
-        if not isinstance(extra_paths, list):
-            extra_paths = []
-        clean_extra = []
-        for ep in extra_paths:
-            if ep and isinstance(ep, str) and ep.strip():
-                p_c = Path(ep.strip())
-                val = str(p_c.resolve()) if p_c.exists() else str(p_c)
-                if val not in clean_extra:
-                    clean_extra.append(val)
+        clean_extra: List[str] = []
+        if isinstance(extra_paths, list):
+            for ep in extra_paths:
+                if isinstance(ep, str) and ep.strip():
+                    val = cls._norm(ep)
+                    if val not in clean_extra:
+                        clean_extra.append(val)
+
+        def pick(key: str) -> str:
+            if key in new_settings and new_settings[key] is not None:
+                return cls._norm(new_settings[key])
+            return current.get(key, "") or ""
 
         updated = {
-            "COMFYUI_ROOT": str(Path(new_settings.get("COMFYUI_ROOT", current["COMFYUI_ROOT"])).resolve()),
-            "MODELS_DIR": str(Path(new_settings.get("MODELS_DIR", current["MODELS_DIR"])).resolve()),
+            "COMFYUI_ROOT": pick("COMFYUI_ROOT"),
+            "MODELS_DIR": pick("MODELS_DIR") or str(settings.BASE_DIR / "models"),
             "EXTRA_MODEL_PATHS": clean_extra,
-            "DOWNLOAD_DIR": str(Path(new_settings.get("DOWNLOAD_DIR", current["DOWNLOAD_DIR"])).resolve()),
-            "KOHYA_ROOT": str(Path(new_settings.get("KOHYA_ROOT", current["KOHYA_ROOT"])).resolve()),
-            "KOHYA_FALLBACK_ROOT": str(Path(new_settings.get("KOHYA_FALLBACK_ROOT", current["KOHYA_FALLBACK_ROOT"])).resolve()),
-            "OLLAMA_HOST": str(new_settings.get("OLLAMA_HOST", current["OLLAMA_HOST"])).strip(),
+            "DOWNLOAD_DIR": pick("DOWNLOAD_DIR") or pick("MODELS_DIR") or str(settings.BASE_DIR / "models"),
+            "KOHYA_ROOT": pick("KOHYA_ROOT"),
+            "KOHYA_PYTHON": pick("KOHYA_PYTHON"),
+            "OLLAMA_HOST": str(new_settings.get("OLLAMA_HOST") or current["OLLAMA_HOST"]).strip(),
         }
 
-        # Create download dir if missing
+        # Kohya root may be given as the kohya_ss checkout; normalise to sd-scripts.
+        if updated["KOHYA_ROOT"]:
+            kr = Path(updated["KOHYA_ROOT"])
+            if not (kr / "library").is_dir() and (kr / "sd-scripts" / "library").is_dir():
+                updated["KOHYA_ROOT"] = str((kr / "sd-scripts").resolve())
+            if not updated["KOHYA_PYTHON"]:
+                updated["KOHYA_PYTHON"] = cls.find_kohya_python(Path(updated["KOHYA_ROOT"])) or ""
+
         dl_path = Path(updated["DOWNLOAD_DIR"])
         try:
             dl_path.mkdir(parents=True, exist_ok=True)
-        except Exception as e:
-            logger.warning(f"Could not create download dir {dl_path}: {e}")
+            (dl_path / "huggingface" / "hub").mkdir(parents=True, exist_ok=True)
+            (dl_path / "torch").mkdir(parents=True, exist_ok=True)
+            os.environ["HF_HOME"] = str(dl_path / "huggingface")
+            os.environ["HUGGINGFACE_HUB_CACHE"] = str(dl_path / "huggingface" / "hub")
+            os.environ["TORCH_HOME"] = str(dl_path / "torch")
+        except Exception as exc:
+            logger.warning("Could not prepare download dir %s: %s", dl_path, exc)
 
-        # Protect C: drive by directing HuggingFace and Torch caches to user-specified download dir
-        hf_cache = dl_path / "huggingface" / "hub"
-        hf_cache.mkdir(parents=True, exist_ok=True)
-        torch_cache = dl_path / "torch"
-        torch_cache.mkdir(parents=True, exist_ok=True)
-
-        os.environ["HF_HOME"] = str(dl_path / "huggingface")
-        os.environ["HUGGINGFACE_HUB_CACHE"] = str(hf_cache)
-        os.environ["TORCH_HOME"] = str(torch_cache)
-
-        # Update in-memory AppSettings
-        settings.COMFYUI_ROOT = Path(updated["COMFYUI_ROOT"])
-        settings.KOHYA_ROOT = Path(updated["KOHYA_ROOT"])
-        settings.KOHYA_FALLBACK_ROOT = Path(updated["KOHYA_FALLBACK_ROOT"])
+        settings.COMFYUI_ROOT = Path(updated["COMFYUI_ROOT"]) if updated["COMFYUI_ROOT"] else None
+        settings.MODELS_DIR = Path(updated["MODELS_DIR"])
+        settings.KOHYA_ROOT = Path(updated["KOHYA_ROOT"]) if updated["KOHYA_ROOT"] else None
+        settings.KOHYA_PYTHON = Path(updated["KOHYA_PYTHON"]) if updated["KOHYA_PYTHON"] else None
         settings.OLLAMA_HOST = updated["OLLAMA_HOST"]
 
-        # Persist to JSON
         cls.SETTINGS_FILE.write_text(json.dumps(updated, indent=2), encoding="utf-8")
-        logger.info(f"User settings persisted to {cls.SETTINGS_FILE}. Download cache set to {dl_path}.")
-
+        logger.info("User settings persisted to %s", cls.SETTINGS_FILE)
         return cls.get_user_settings()
 
-    # Convenience alias
     save_settings = save_user_settings
 
     @classmethod
-    def scan_models_directory(cls, custom_dir: Optional[str] = None) -> Dict[str, Any]:
-        """
-        Scans model folders across all configured locations or a specific folder,
-        returning an inventory of checkpoints, unets, clip models, VAEs, diffusion models, and LoRAs.
-        """
-        if custom_dir:
-            scan_dirs = [Path(custom_dir)]
-        else:
-            scan_dirs = cls.get_all_model_directories()
-            if not scan_dirs:
-                current = cls.get_user_settings()
-                scan_dirs = [Path(current["MODELS_DIR"])]
+    def apply_env_from_settings(cls) -> None:
+        """Called at startup so HF/torch caches follow the configured download dir."""
+        current = cls.get_user_settings()
+        dl = Path(current["DOWNLOAD_DIR"])
+        if dl.is_dir():
+            os.environ.setdefault("HF_HOME", str(dl / "huggingface"))
+            os.environ.setdefault("HUGGINGFACE_HUB_CACHE", str(dl / "huggingface" / "hub"))
+            os.environ.setdefault("TORCH_HOME", str(dl / "torch"))
 
-        categories = {
-            "checkpoints": [],
-            "unet": [],
-            "diffusion_models": [],
-            "clip": [],
-            "vae": [],
-            "loras": []
-        }
+    # ------------------------------------------------------------------ scanning
+    @classmethod
+    def scan_models_directory(cls, custom_dir: Optional[str] = None, classify: bool = True) -> Dict[str, Any]:
+        """Inventory of model files across all configured locations (or one folder)."""
+        from app.services.model_registry import ModelRegistry
 
+        scan_dirs = [Path(custom_dir)] if custom_dir else cls.get_all_model_directories()
+        if not scan_dirs:
+            scan_dirs = [Path(cls.get_user_settings()["MODELS_DIR"])]
+
+        categories: Dict[str, List[Dict[str, Any]]] = {cat: [] for cat in MODEL_SUBFOLDERS}
         total_bytes = 0
-        total_count = 0
-        seen_paths = set()
-        locations_scanned = []
+        seen = set()
+        locations = []
 
-        for base_p in scan_dirs:
-            if not base_p.exists():
-                locations_scanned.append({
-                    "path": str(base_p),
-                    "exists": False,
-                    "models_count": 0,
-                    "size_gb": 0.0
-                })
+        def add(cat: str, f: Path, base: Path):
+            nonlocal total_bytes
+            key = str(f.resolve()).lower()
+            if key in seen:
+                return 0
+            seen.add(key)
+            sz = f.stat().st_size
+            total_bytes += sz
+            entry = {
+                "name": f.name,
+                "path": str(f.resolve()),
+                "size_mb": round(sz / (1024 * 1024), 1),
+                "size_gb": round(sz / (1024 ** 3), 2),
+                "location": str(base.resolve()),
+                "category": cat,
+            }
+            if classify and cat in ("checkpoints", "unet", "diffusion_models"):
+                entry.update(ModelRegistry.classify_checkpoint(f))
+            categories[cat].append(entry)
+            return sz
+
+        for base in scan_dirs:
+            if not base.is_dir():
+                locations.append({"path": str(base), "exists": False, "models_count": 0, "size_gb": 0.0})
                 continue
-
             loc_bytes = 0
             loc_count = 0
-
-            # Scan standard subdirectories
-            for cat in categories.keys():
-                cat_dir = base_p / cat
+            for cat in MODEL_SUBFOLDERS:
+                cat_dir = base / cat
                 if cat_dir.is_dir():
-                    for f in sorted(cat_dir.glob("*")):
-                        resolved_f = str(f.resolve())
-                        if f.is_file() and f.suffix.lower() in [".safetensors", ".ckpt", ".pt", ".bin"] and resolved_f not in seen_paths:
-                            seen_paths.add(resolved_f)
-                            sz = f.stat().st_size
-                            total_bytes += sz
-                            loc_bytes += sz
-                            total_count += 1
-                            loc_count += 1
-                            categories[cat].append({
-                                "name": f.name,
-                                "path": resolved_f,
-                                "size_mb": round(sz / (1024 * 1024), 1),
-                                "size_gb": round(sz / (1024 ** 3), 2),
-                                "location": str(base_p.resolve())
-                            })
-
-            # Also search for standalone safetensors in root if flat folder
-            for f in sorted(base_p.glob("*.safetensors")):
-                resolved_f = str(f.resolve())
-                if f.is_file() and resolved_f not in seen_paths:
-                    seen_paths.add(resolved_f)
-                    sz = f.stat().st_size
-                    total_bytes += sz
-                    loc_bytes += sz
-                    total_count += 1
-                    loc_count += 1
-                    categories["checkpoints"].append({
-                        "name": f.name,
-                        "path": resolved_f,
-                        "size_mb": round(sz / (1024 * 1024), 1),
-                        "size_gb": round(sz / (1024 ** 3), 2),
-                        "location": str(base_p.resolve())
-                    })
-
-            locations_scanned.append({
-                "path": str(base_p.resolve()),
-                "exists": True,
-                "models_count": loc_count,
-                "size_gb": round(loc_bytes / (1024 ** 3), 2)
-            })
+                    for f in sorted(cat_dir.rglob("*")):
+                        if f.is_file() and f.suffix.lower() in MODEL_EXTENSIONS and f.stat().st_size > 512:
+                            b = add(cat, f, base)
+                            if b:
+                                loc_bytes += b
+                                loc_count += 1
+            for f in sorted(base.glob("*")):
+                if f.is_file() and f.suffix.lower() in MODEL_EXTENSIONS and f.stat().st_size > 512:
+                    b = add("checkpoints", f, base)
+                    if b:
+                        loc_bytes += b
+                        loc_count += 1
+            locations.append({"path": str(base.resolve()), "exists": True, "models_count": loc_count, "size_gb": round(loc_bytes / (1024 ** 3), 2)})
 
         return {
             "success": True,
-            "models_dir": str(scan_dirs[0].resolve()) if scan_dirs else "",
-            "total_models": total_count,
+            "models_dir": str(scan_dirs[0]) if scan_dirs else "",
+            "total_models": sum(len(v) for v in categories.values()),
             "total_size_gb": round(total_bytes / (1024 ** 3), 2),
-            "locations_scanned": locations_scanned,
-            "categories": {
-                k: {
-                    "count": len(v),
-                    "models": v
-                } for k, v in categories.items()
-            }
+            "locations_scanned": locations,
+            "categories": {k: {"count": len(v), "models": v} for k, v in categories.items()},
         }
 
     @staticmethod
     def _get_drives_space(paths: List[Path]) -> Dict[str, Dict[str, Any]]:
-        """Returns drive capacity and free space in GB for all distinct drives referenced."""
-        drives = {}
-        seen_roots = set()
+        drives: Dict[str, Dict[str, Any]] = {}
+        seen = set()
         for p in paths:
             try:
-                resolved = p.resolve()
-                root = resolved.anchor
-                if not root or root in seen_roots:
+                root = p.resolve().anchor or "/"
+                if root in seen:
                     continue
-                seen_roots.add(root)
+                seen.add(root)
                 total, used, free = shutil.disk_usage(root)
                 drives[root] = {
                     "root": root,
@@ -297,66 +362,53 @@ class SettingsService:
                     "used_gb": round(used / (1024 ** 3), 1),
                     "free_gb": round(free / (1024 ** 3), 1),
                     "percent_free": round((free / max(1, total)) * 100, 1),
-                    "is_low_space": (free / max(1, total)) < 0.10
+                    "is_low_space": (free / max(1, total)) < 0.10,
                 }
             except Exception:
                 continue
         return drives
 
+    # ------------------------------------------------------------------ browser
     @classmethod
     def browse_filesystem(cls, target_path: Optional[str] = None) -> Dict[str, Any]:
-        """
-        Interactive filesystem browser for Windows and POSIX systems.
-        If target_path is None or empty or 'ROOT' or 'drives', returns available storage drives.
-        Otherwise, lists subdirectories, parent directory, and breadcrumbs with model hints.
-        """
-        import string
+        """Interactive directory navigator that works on Windows and POSIX."""
         clean_target = (target_path or "").strip()
 
-        # Check if root drives requested or empty
-        if not clean_target or clean_target.upper() in ("ROOT", "DRIVES", "/", "\\"):
+        if not clean_target or clean_target.upper() in ("ROOT", "DRIVES", "\\"):
             drives = []
-            for letter in string.ascii_uppercase:
-                d = f"{letter}:\\"
-                if os.path.exists(d):
-                    try:
-                        u = shutil.disk_usage(d)
-                        drives.append({
-                            "name": f"{letter}: Drive",
-                            "path": d,
-                            "is_drive": True,
-                            "free_gb": round(u.free / (1024 ** 3), 1),
-                            "total_gb": round(u.total / (1024 ** 3), 1),
-                            "percent_free": round((u.free / max(1, u.total)) * 100, 1)
-                        })
-                    except Exception:
-                        drives.append({
-                            "name": f"{letter}: Drive",
-                            "path": d,
-                            "is_drive": True,
-                            "free_gb": 0.0,
-                            "total_gb": 0.0,
-                            "percent_free": 0.0
-                        })
-            return {
-                "success": True,
-                "is_root": True,
-                "current_path": "",
-                "parent_path": None,
-                "breadcrumbs": [],
-                "items": drives,
-                "total_items": len(drives)
-            }
+            if platform.system() == "Windows":
+                for letter in string.ascii_uppercase:
+                    d = f"{letter}:\\"
+                    if os.path.exists(d):
+                        try:
+                            u = shutil.disk_usage(d)
+                            drives.append({"name": f"{letter}: Drive", "path": d, "is_drive": True,
+                                           "free_gb": round(u.free / (1024 ** 3), 1), "total_gb": round(u.total / (1024 ** 3), 1),
+                                           "percent_free": round((u.free / max(1, u.total)) * 100, 1)})
+                        except Exception:
+                            drives.append({"name": f"{letter}: Drive", "path": d, "is_drive": True, "free_gb": 0.0, "total_gb": 0.0, "percent_free": 0.0})
+            else:
+                for d in ("/", str(Path.home()), "/mnt", "/media", "/Volumes"):
+                    if os.path.isdir(d):
+                        try:
+                            u = shutil.disk_usage(d)
+                            drives.append({"name": d, "path": d, "is_drive": True,
+                                           "free_gb": round(u.free / (1024 ** 3), 1), "total_gb": round(u.total / (1024 ** 3), 1),
+                                           "percent_free": round((u.free / max(1, u.total)) * 100, 1)})
+                        except Exception:
+                            continue
+            return {"success": True, "is_root": True, "current_path": "", "parent_path": None, "breadcrumbs": [], "items": drives, "total_items": len(drives)}
+
+        if clean_target == "/" and platform.system() == "Windows":
+            return cls.browse_filesystem(None)
 
         p = Path(clean_target).resolve()
-        if not p.exists() or not p.is_dir():
-            # If path doesn't exist, try parent or fallback to root drives
-            if p.parent and p.parent.exists() and p.parent.is_dir():
+        if not p.is_dir():
+            if p.parent.is_dir() and p.parent != p:
                 p = p.parent
             else:
                 return cls.browse_filesystem(None)
 
-        # Build breadcrumbs
         parts = p.parts
         breadcrumbs = []
         if parts:
@@ -365,51 +417,25 @@ class SettingsService:
             for part in parts[1:]:
                 curr = curr / part
                 breadcrumbs.append({"name": part, "path": str(curr)})
-
-        # Parent path: if at drive root (p.parent == p), parent is root drives ("")
         parent_path = str(p.parent) if p.parent != p else ""
 
-        # Scan subdirectories
         items = []
-        known_model_dirs = {"checkpoints", "unet", "loras", "vae", "clip", "diffusion_models", "models"}
-
+        known_model_dirs = set(MODEL_SUBFOLDERS) | {"models"}
         try:
             with os.scandir(str(p)) as it:
                 for entry in it:
                     try:
-                        # Skip system/hidden folders
                         if entry.name.startswith(("$", ".")) or entry.name in ("System Volume Information", "$RECYCLE.BIN"):
                             continue
                         if entry.is_dir(follow_symlinks=False):
-                            is_model_dir = entry.name.lower() in known_model_dirs
-                            items.append({
-                                "name": entry.name,
-                                "path": entry.path,
-                                "is_dir": True,
-                                "is_drive": False,
-                                "is_model_dir": is_model_dir
-                            })
+                            items.append({"name": entry.name, "path": entry.path, "is_dir": True, "is_drive": False,
+                                          "is_model_dir": entry.name.lower() in known_model_dirs})
                     except (PermissionError, OSError):
                         continue
-        except (PermissionError, OSError) as e:
-            return {
-                "success": False,
-                "error": f"Access denied or error reading directory: {e}",
-                "is_root": False,
-                "current_path": str(p),
-                "parent_path": parent_path,
-                "breadcrumbs": breadcrumbs,
-                "items": []
-            }
+        except (PermissionError, OSError) as exc:
+            return {"success": False, "error": f"Access denied or error reading directory: {exc}", "is_root": False,
+                    "current_path": str(p), "parent_path": parent_path, "breadcrumbs": breadcrumbs, "items": []}
 
         items.sort(key=lambda x: x["name"].lower())
-
-        return {
-            "success": True,
-            "is_root": False,
-            "current_path": str(p),
-            "parent_path": parent_path,
-            "breadcrumbs": breadcrumbs,
-            "items": items,
-            "total_items": len(items)
-        }
+        return {"success": True, "is_root": False, "current_path": str(p), "parent_path": parent_path,
+                "breadcrumbs": breadcrumbs, "items": items, "total_items": len(items)}

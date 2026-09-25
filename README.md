@@ -1,171 +1,125 @@
-# ⚡ Geekatplay LoRA Maker: Universal Multi-Agent Studio
+# ⚡ Geekatplay LoRA Maker
 
-**Created by Vladimir Chopine** ([Geekatplay Studio](https://github.com/GeekatplayStudio))  
-**Official Repository**: [https://github.com/GeekatplayStudio/LoraMaker.git](https://github.com/GeekatplayStudio/LoraMaker.git)  
-**Version**: 2.0.0 • **License**: MIT
+**Video or image folder → training-ready dataset → local AI captions → real LoRA training → side-by-side evaluation → ComfyUI.**
+Runs entirely on your machine. Any subject (a person, a character, a product, an art style, a place), any base model your hardware can handle.
+
+Created by **Vladimir Chopine** ([Geekatplay Studio](https://github.com/GeekatplayStudio)) · Repository: <https://github.com/GeekatplayStudio/LoraMaker.git> · Version 3.0.0 · MIT
 
 [![FastAPI](https://img.shields.io/badge/Backend-FastAPI-009688.svg?style=flat&logo=fastapi)](https://fastapi.tiangolo.com)
-[![Ollama](https://img.shields.io/badge/Local_Vision-Ollama-black.svg?style=flat)](https://ollama.ai)
-[![PyTorch](https://img.shields.io/badge/Hardware-Auto--Adaptive-76B900.svg?style=flat&logo=nvidia)](https://pytorch.org)
-[![ComfyUI](https://img.shields.io/badge/Deploy-ComfyUI_Ready-orange.svg)](https://comfy.org)
+[![Diffusers + PEFT](https://img.shields.io/badge/Trainer-Diffusers%20%2B%20PEFT-yellow.svg?style=flat)](https://github.com/huggingface/diffusers)
+[![Ollama](https://img.shields.io/badge/Captions-Ollama-black.svg?style=flat)](https://ollama.ai)
+[![ComfyUI](https://img.shields.io/badge/Deploy-ComfyUI-orange.svg)](https://comfy.org)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 ---
 
-## 🌟 Overview
+## What it does
 
-**Geekatplay LoRA Maker** is a desktop AI workstation engineered for creators, animators, digital artists, and developers. It bridges the gap between raw video footage/image collections and production-ready Low-Rank Adaptation (LoRA) models across all visual genres:
-- **Photorealistic Portraits & Likeness**: Natural skin texture, candid focal depth, studio lighting.
-- **Anime & Manga Illustration**: Sharp cel shading, expressive linework, vibrant aesthetic keyframes.
-- **Stylized 3D Character Features**: Subsurface scattering, Pixar/DreamWorks clay aesthetic, soft three-point lighting.
-- **Vintage & Classic Animation**: 1930s rubber-hose, classic ink and paint, Fleischer cel aesthetics.
-- **Sci-Fi & Fantasy Concept Art**: Monumental architectural vistas, matte paintings, atmospheric worldbuilding.
-- **Commercial Product Design**: Clean studio hero backdrops, softbox rim lighting, luxury industrial materials.
+| Step | What happens | Where |
+| --- | --- | --- |
+| 1. Project | Name, subject type, **trigger token**, one-line subject description, style notes, training resolution | `+ New Project` |
+| 2. Frames | Load a video (upload, path, or project folder). **Auto-extract** N sharp, non-duplicate frames (scene-change or evenly spaced), or cut frames by hand, or **import an image folder**. Every image is resized **without distortion** into a multiple-of-64 aspect bucket (1920×1080 → 1344×768 at 1024 px). | *Video & Frames* |
+| 3. Captions | Local Ollama vision model (qwen2.5-vl, llama3.2-vision, …) writes one caption per image, trigger token first, in natural, tag or hybrid style. Background job with progress; nothing is invented when the model fails. Edit any caption inline. | *Dataset & Captions* |
+| 4. Audit | Counts, missing captions, tiny images, near-duplicates, captions without the trigger, aspect distribution. | *Dataset & Captions* / *LoRA Training* |
+| 5. Train | Pick an architecture; the app shows which **trainer backends are really available** on this machine and which base checkpoints it found. Built-in Diffusers/PEFT trainer for SD 1.5 / SD 2 / SDXL, kohya sd-scripts for FLUX.1 / SD3, dataset hand-off for video/DiT models. Live loss curve, ETA, log, stop button. Output is verified before it is called a LoRA. | *LoRA Training* |
+| 6. Evaluate | Inspect tensors (rank, alpha, real ‖ΔW‖), read the recorded loss, render test prompts with real diffusers inference, **compare the untouched base model against the LoRA at several strengths on the same seed** with difference metrics, deploy to ComfyUI with a ready workflow. | *Evaluate & Test* |
 
----
+Everything is model-agnostic (architectures are a registry, checkpoints are recognised by their safetensors header, not by file name), hardware-agnostic (CUDA / Apple MPS / CPU with honest speed warnings; VRAM-aware defaults) and theme-agnostic (no assumptions about what you are training).
 
-## 🖥️ Universal Hardware Auto-Detection & Adaptive Scaling
+## Requirements
 
-Geekatplay LoRA Maker automatically probes your system's hardware on startup and dynamically tunes training parameters according to your detected GPU tier:
+- Python 3.10 – 3.12, Git
+- A GPU is strongly recommended: NVIDIA 6 GB+ for SD 1.5, 8 GB+ for SDXL, 16 GB+ for FLUX (via kohya). CPU / Apple Silicon work for small SD 1.5 runs.
+- [Ollama](https://ollama.ai) with a vision model for automatic captions: `ollama pull qwen2.5vl:7b` (optional but recommended)
+- Base checkpoints you already have (ComfyUI / A1111 folders are used in place), e.g. `sd_xl_base_1.0.safetensors`, `v1-5-pruned-emaonly.safetensors`, or diffusers folders from the HuggingFace cache.
 
-| Hardware Tier | GPU VRAM | Recommended Models | Batch Size | Grad Accum | Precision | Optimizer |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Ultra Studio Tier** | **24 GB+** (RTX 3090, 4090, A100) | FLUX.1 [dev], SDXL 1.0, Wan2.1, Hunyuan | 2 | 1 | `bf16` / `fp16` | AdamW |
-| **High Performance Tier** | **16 GB – 23 GB** (RTX 4080, 3080 16GB) | FLUX.1 [schnell], SDXL 1.0, Wan2.1 Turbo | 1 | 2 | `bf16` / `fp16` | AdamW8bit |
-| **Mid-Range Tier** | **10 GB – 15 GB** (RTX 3060 12GB, 4070) | SDXL 1.0, LTX-Video Turbo, Qwen | 1 | 4 | `fp16` | AdamW8bit |
-| **Entry / Budget Tier** | **6 GB – 9 GB** (RTX 3060 6GB/8GB, 2060) | SDXL 1.0 (768px), SD 1.5 | 1 | 4 | `fp16` | AdamW8bit |
-| **CPU / Minimal Fallback**| **<6 GB or CPU / Apple Silicon** | SDXL base inference & dataset tagging | 1 | 8 | `no` | AdamW |
+## Install
 
----
+**Windows (1 click)** – double-click `install.bat` (creates `venv`, installs PyTorch with CUDA 12.4 when an NVIDIA GPU is present, installs `requirements.txt`, verifies the trainer stack). Then `start.bat`.
 
-## 🚀 Key Features
+**Manual (all platforms)**
 
-### 1. Zero-Distortion Aspect Ratio Bucketing
-Never squeeze or stretch your training subjects:
-- **Bucket Mode**: Automatically categorizes keyframes into native aspect-ratio buckets (`16:9`, `9:16`, `2:3`, `3:2`, `4:3`, `3:4`, `1:1`) snapped to optimal multiples of 64.
-- **Pad & Crop Modes**: Neutral background letterboxing or uniform center-cropping without geometric distortion.
-
-### 2. Precision Timeline Scrubber & Frame Extraction
-- Real-time video player with sub-frame accuracy (`←` / `→` for 1 frame, `Shift + ←` / `Shift + →` for 10 frames).
-- Press `C` to cut any frame directly into your dataset with clean, sequential naming.
-
-### 3. Local Multimodal Vision Captioning (Ollama)
-- Automatic discovery of local vision models (`qwen2.5vl:7b`, `llama3.2-vision`, `llava`, `minicpm-v`).
-- Automatically prepends your clean, unique trigger token to all training captions.
-
-### 4. Autonomous Supervisor & Specialist Agents
-- **Supervisor Agent**: Central creative orchestrator guiding you through dataset preparation and model selection.
-- **Visual Agent**: Recommends style tokens, character turnaround sheets, and pose variety.
-- **Story Agent**: Formulates multi-scene screenplay storyboards (JSON) formatted with camera and motion cues.
-- **Trainer Agent**: Audits training readiness and formats Kohya_ss & ComfyUI configurations.
-
-### 5. Multi-Architecture LoRA Training
-- **SDXL 1.0**: Native Kohya format with 640-dim and 1280-dim UNet cross-attention adapters.
-- **FLUX.1 [dev/schnell]**: 3072-dim single and double transformer DiT blocks.
-- **Qwen & Z-Image Support**: HuggingFace cache discovery and model auto-tuning.
-- **Video Diffusion**: Wan2.1, Hunyuan Video, Cosmos, LTX-Video spatiotemporal modules.
-- **Dual Mode**: Authentic PyTorch GPU gradient descent or dry-run validation.
-
-### 6. Interactive Model Diagnostics & Test Bench
-- **Frobenius Norm & Weight Telemetry**: Inspect raw adapter tensors ($\|W_{\text{down}}\|_F$, $\|W_{\text{up}}\|_F$) and effective weight deltas.
-- **LoRA Weight Scale Slider (`0.00` to `1.50`)**:
-  - `0.00`: Completely unloads LoRA adapter weights for a 100% clean baseline render.
-  - `0.85`: Standard balanced stylization.
-  - `1.20+`: High-intensity artistic stylization.
-- **1-Click ComfyUI Deployment**: Instantly copy trained weights to ComfyUI `models/loras/`.
-
-### 7. Multi-Drive Storage & Visual Path Browser
-- **Drive Protection**: Redirect heavy base model downloads to external secondary drives (e.g., `O:\ComfyUI\models`) to keep `C:` drive clean.
-- **Multiple Search Roots**: Add and remove multiple model directories across `C:`, `D:`, `F:`, `O:`, etc.
-- **Visual Directory Browser**: Navigate folders interactively without manual typing.
-
-### 8. System Error & Diagnostics Telemetry Console
-- **Live Exception Tracking**: Captures Python stack traces, HTTP status, and request payloads.
-- **Context-Aware Suggestions**: Intelligent recommendations for missing checkpoints, uncaptioned frames, and VRAM limits.
-- **1-Click Diagnostic Report**: Copies a complete, formatted Markdown snapshot of system state and errors directly to the clipboard.
-
----
-
-## 📦 Installation & Setup
-
-### Prerequisites
-1. **Python 3.10 – 3.12**
-2. **NVIDIA GPU** with CUDA support (or Apple Silicon / CPU for lightweight tagging)
-3. **[Ollama](https://ollama.ai)** (Optional, recommended for automated local vision captions):
-   ```bash
-   ollama pull qwen2.5vl:7b
-   ```
-
-### Quick Installation
-
-#### Windows (1-Click Automated Setup)
-1. Double-click **`install.bat`** (or run `.\install.ps1` in PowerShell). This automatically:
-   - Verifies Python 3.10+
-   - Creates and activates a dedicated virtual environment (`venv`)
-   - Detects your NVIDIA GPU and installs PyTorch with CUDA 12.4
-   - Installs all dependencies from `requirements.txt`
-2. Double-click **`start.bat`** (or run `.\start.ps1` in PowerShell) to launch the Studio and automatically open [http://127.0.0.1:7860](http://127.0.0.1:7860).
-
-#### Manual Setup
 ```bash
-# Clone the repository
 git clone https://github.com/GeekatplayStudio/LoraMaker.git
 cd LoraMaker
-
-# Create & activate virtual environment
 python -m venv venv
-venv\Scripts\activate
-
-# Install PyTorch with CUDA 12.4 & dependencies
-pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu124
+venv\Scripts\activate            # Linux/macOS: source venv/bin/activate
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124   # NVIDIA; otherwise: pip install torch torchvision
 pip install -r requirements.txt
-
-# Launch application
-python run_app.py
+python run_app.py                # opens http://127.0.0.1:7860
 ```
 
----
+**FLUX.1 / SD3 training (optional)** – `.\install_kohya.ps1` (or `./install_kohya.sh`) clones kohya sd-scripts into `external/` with its own virtual environment and registers it in Settings. Existing kohya_ss / fluxgym installs can be pointed to from *Settings → kohya sd-scripts directory* + *Python interpreter for kohya*.
 
-## 📂 Project Structure
+## First run
+
+1. **Settings** (header) → add your model folder(s). Point *ComfyUI folder* at your ComfyUI root if you want one-click deployment. Press *Scan All* to see what was recognised (SDXL, SD1.5, FLUX, LoRAs, text encoders, VAEs).
+2. **+ New Project** → subject name, a unique trigger token (`elena_v1`, `robocat_style`), what is being learned, a one-line description, optional style notes, training resolution (1024 for SDXL/FLUX, 512 for SD 1.5).
+3. **Video & Frames** → load a video → *Auto-extract frames* (24 is a good start) with *Caption automatically* on, or import an image folder.
+4. **Dataset & Captions** → check captions, fix or re-caption, *Audit dataset*.
+5. **LoRA Training** → pick an architecture that shows ✅, keep the auto-tuned defaults, *Start training*. Watch loss and ETA. A `.safetensors` + `.metrics.json` lands in `projects/<name>/Training/output/`.
+6. **Evaluate & Test** → *Compare base vs LoRA* on a suggested prompt; the subject should appear only when the LoRA is on. Deploy to ComfyUI.
+
+## Hardware tiers (auto-detected)
+
+| VRAM | Defaults | Trainable here |
+| --- | --- | --- |
+| 24 GB+ | SDXL batch 2, bf16, AdamW; FLUX via kohya without block swap | SDXL, SD1.5, FLUX, SD3 |
+| 16 – 23 GB | SDXL batch 1, bf16, AdamW8bit; FLUX via kohya with block swap | SDXL, SD1.5, FLUX |
+| 10 – 15 GB | SDXL batch 1, fp16/bf16, AdamW8bit, gradient checkpointing | SDXL, SD1.5 |
+| 6 – 9 GB | SDXL 768 px or SD1.5 512 px, rank 8, AdamW8bit | SD1.5, SDXL (768) |
+| < 6 GB / CPU / Apple | SD1.5 512 px, rank 4-8, fp32, plain AdamW (slow) | SD1.5 |
+
+## Project layout
 
 ```
 LoraMaker/
 ├── app/
-│   ├── agents/          # Multi-agent orchestrators (Supervisor, Visual, Story, Video)
-│   ├── api/             # FastAPI REST endpoints (Projects, Training, Evaluation, System)
-│   ├── core/            # Configuration and constants
-│   ├── services/        # Hardware auto-detection, video scrubbing, dataset formatting, training, diagnostics
-│   └── static/          # Modern Web UI (CSS glassmorphism, responsive JS controllers)
-├── projects/            # Project directories with Keyframes_Out and training datasets
-├── tests/               # Automated test suite (Pytest)
-├── install.bat          # Automated Windows 1-click installer (venv + PyTorch CUDA + packages)
-├── start.bat            # Windows 1-click startup script (auto browser launch)
-├── install.ps1          # PowerShell automated installer
-├── start.ps1            # PowerShell launcher
-├── run_app.py           # Application entrypoint launcher
-├── requirements.txt     # Python dependencies
-└── README.md            # Studio documentation
+│   ├── core/architectures.py      architecture registry (families, backends, defaults, companions)
+│   ├── core/config.py             settings (no hard-coded machine paths)
+│   ├── services/
+│   │   ├── video_service.py       probing, scrubbing, auto-extraction (scene/even, sharpness, dedupe)
+│   │   ├── dataset_service.py     projects, distortion-free fitting/buckets, import, audit, export
+│   │   ├── vision_service.py      Ollama captioning (capability detection, prompt builder, cleaning)
+│   │   ├── model_registry.py      safetensors-header classification of local checkpoints
+│   │   ├── training_service.py    backend resolution, preflight, subprocess streaming, verification
+│   │   ├── lora_trainer_worker.py built-in Diffusers/PEFT trainer (SD1.5 / SD2 / SDXL)
+│   │   ├── evaluation_service.py  inspection, real inference, strength comparison, ComfyUI deploy
+│   │   ├── settings_service.py    user paths, auto-detect, multi-folder scanning
+│   │   ├── runtime_service.py     kohya interpreter probing
+│   │   └── job_service.py         background jobs with progress/cancel
+│   ├── agents/                    assistant (Ollama LLM), storyboard, style advice, audit
+│   ├── api/                       FastAPI routers
+│   └── static/                    web UI (vanilla JS)
+├── docs/                          PIPELINE.md · TRAINING.md · TROUBLESHOOTING.md
+├── projects/                      your projects (git-ignored)
+├── tests/                         pytest suite (no GPU / model downloads needed)
+├── install.bat / install.ps1      1-click environment
+├── install_kohya.ps1 / .sh        optional kohya sd-scripts environment
+├── start.bat / start.ps1          launcher
+└── run_app.py                     entry point
 ```
 
----
+## Documentation
 
-## 🧪 Testing
+- [docs/PIPELINE.md](docs/PIPELINE.md) – what each stage does, files written, fitting rules
+- [docs/TRAINING.md](docs/TRAINING.md) – backends, architecture matrix, VRAM guide, hyper-parameters
+- [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) – common errors and fixes
+- Interactive API docs: `http://127.0.0.1:7860/docs`
 
-Run the automated test suite:
+## Honesty guarantees
+
+- A LoRA is listed as **trained here** only when a real trainer process exited successfully, the file contains LoRA tensor pairs, its metadata matches the requested architecture and its SHA-256 matches the provenance record.
+- Captions are never invented: a failed Ollama call leaves the image uncaptioned.
+- Test renders are real diffusers inference on the checkpoint you chose; the comparison numbers are plain pixel/histogram differences, clearly labelled.
+- Architectures without a verified local trainer are shown as *hand-off only* and never pretend to train.
+
+## Tests
+
 ```bash
-pytest tests/
+venv\Scripts\python -m pytest tests -q
 ```
 
----
+## License
 
-## 👤 Author & Credits
-
-Created by **Vladimir Chopine**  
-**Geekatplay Studio**: [https://github.com/GeekatplayStudio](https://github.com/GeekatplayStudio)  
-Official Repository: [https://github.com/GeekatplayStudio/LoraMaker.git](https://github.com/GeekatplayStudio/LoraMaker.git)
-
----
-
-## 📄 License
-
-This project is licensed under the **MIT License**. See the [LICENSE](LICENSE) file for details.
+MIT – see [LICENSE](LICENSE).

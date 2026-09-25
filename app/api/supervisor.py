@@ -13,10 +13,10 @@ class ChatRequest(BaseModel):
     history: Optional[List[Dict[str, str]]] = None
 
 class ScriptRequest(BaseModel):
-    character_name: str = "BendyBot"
+    character_name: str = "subject"
     premise: str = "Escaping a vintage assembly line"
     num_scenes: int = 3
-    style_preset: str = "vintage 1930s rubber hose cel animation"
+    style_preset: str = ""
     project_dir: Optional[str] = None
 
 @router.get("/models")
@@ -53,8 +53,9 @@ def generate_story_script(req: ScriptRequest):
 
 @router.get("/style_guidance")
 def get_style_guidance(
-    character_name: str = Query("BendyBot"),
-    preset: str = Query("1930s Rubber Hose Cel")
+    character_name: str = Query("subject"),
+    preset: str = Query("Photorealistic"),
+    subject_type: str = Query("character")
 ):
     """Visual Agent advice on style tokens, negative prompts, and LoRA hyperparameters."""
-    return VisualAgent.get_style_tokens_and_lora_advice(character_name, preset)
+    return VisualAgent.get_style_tokens_and_lora_advice(character_name, preset, subject_type)

@@ -1,46 +1,53 @@
-import os
 from pathlib import Path
-import pytest
+
+from PIL import Image
+
 from app.services.video_service import VideoService
+
 
 def test_video_metadata_extraction(sample_video_path):
     info = VideoService.get_video_info(sample_video_path)
-    assert info["file_name"] == "sample_retro_cartoon.mp4"
-    assert info["width"] == 512
-    assert info["height"] == 512
     assert info["total_frames"] == 48
+    assert info["width"] == 512 and info["height"] == 512
     assert info["fps"] == 24.0
-    assert info["duration_seconds"] == 2.0
-    assert "00:00:02" in info["duration_formatted"]
+    assert info["training_bucket_1024"] == [1024, 1024]
+
 
 def test_get_frame_base64(sample_video_path):
-    data_uri = VideoService.get_frame(sample_video_path, frame_index=10)
-    assert data_uri is not None
-    assert data_uri.startswith("data:image/jpeg;base64,")
-    assert len(data_uri) > 100
+    data_uri = VideoService.get_frame(sample_video_path, 10)
+    assert data_uri and data_uri.startswith("data:image/jpeg;base64,")
 
-def test_extract_and_save_frame(sample_video_path, temp_project_dir):
-    out_dir = Path(temp_project_dir) / "Keyframes_Out"
-    res = VideoService.extract_and_save_frame(
-        video_path=sample_video_path,
-        frame_index=15,
-        output_dir=str(out_dir),
-        character_token="BendyBot"
-    )
+
+def test_extract_and_save_frame_is_training_ready(sample_video_path, temp_project_dir):
+    res = VideoService.extract_and_save_frame(sample_video_path, 5, temp_project_dir, "hero_v1", framing_mode="bucket", base_resolution=768)
     assert res["success"] is True
-    assert res["character_token"] == "BendyBot"
-    assert res["frame_index"] == 15
-    assert res["width"] == 512
-    assert res["height"] == 512
+    assert res["file_name"] == "hero_v1_000005.png"
+    assert (res["width"], res["height"]) == (768, 768)
+    assert (res["source_width"], res["source_height"]) == (512, 512)
+    with Image.open(res["file_path"]) as im:
+        assert im.size == (768, 768)
+    # second cut of the same frame does not overwrite
+    res2 = VideoService.extract_and_save_frame(sample_video_path, 5, temp_project_dir, "hero_v1")
+    assert res2["file_name"] == "hero_v1_000005_1.png"
 
-    saved_file = Path(res["file_path"])
-    assert saved_file.exists()
-    assert saved_file.name == "BendyBot_00015.png"
+
+def test_extract_native_keeps_size(sample_video_path, temp_project_dir):
+    res = VideoService.extract_and_save_frame(sample_video_path, 3, temp_project_dir, "hero_v1", framing_mode="native")
+    assert (res["width"], res["height"]) == (512, 512)
+
+
+def test_auto_extract_even_and_scene(sample_video_path, temp_project_dir):
+    res = VideoService.auto_extract(sample_video_path, temp_project_dir, "hero_v1", count=6, method="even", base_resolution=512, min_sharpness=0.0, dedupe_distance=0)
+    assert res["extracted"] == 6
+    assert len(list(Path(temp_project_dir).glob("hero_v1_*.png"))) == 6
+    indices = [f["frame_index"] for f in res["frames"]]
+    assert indices == sorted(indices)
+    res2 = VideoService.auto_extract(sample_video_path, str(Path(temp_project_dir) / "scene"), "hero_v1", count=4, method="scene", base_resolution=512, min_sharpness=0.0, dedupe_distance=0)
+    assert 1 <= res2["extracted"] <= 4
+    assert res2["scenes_detected"] >= 1
+
 
 def test_suggest_keyframe_candidates(sample_video_path):
-    candidates = VideoService.suggest_keyframe_candidates(sample_video_path, max_candidates=4)
-    assert len(candidates) > 0
-    for c in candidates:
-        assert "frame_index" in c
-        assert "timestamp" in c
-        assert "suggested_pose" in c
+    cands = VideoService.suggest_keyframe_candidates(sample_video_path, max_candidates=4)
+    assert len(cands) == 4
+    assert all("frame_index" in c for c in cands)

@@ -8,7 +8,8 @@ const AppState = {
     totalFrames: 0,
     fps: 24.0,
     isPlaying: false,
-    bestVisionModel: "qwen2.5vl:7b"
+    bestVisionModel: null,
+    datasetCount: 0
 };
 window.AppState = AppState;
 
@@ -62,14 +63,18 @@ document.addEventListener("DOMContentLoaded", async () => {
     try {
         const res = await fetch("/api/captions/models");
         const data = await res.json();
-        if (data.best_vision_model) {
-            AppState.bestVisionModel = data.best_vision_model;
-            const modelBadge = document.getElementById("model-indicator-text");
+        const modelBadge = document.getElementById("model-indicator-text");
+        const modelSelect = document.getElementById("vision-model-select");
+        AppState.bestVisionModel = data.best_vision_model || null;
+        if (!data.ollama_online) {
+            if (modelBadge) modelBadge.textContent = "Ollama: offline";
+            if (modelSelect) modelSelect.innerHTML = '<option value="">Ollama not reachable</option>';
+        } else if (!data.vision_models || data.vision_models.length === 0) {
+            if (modelBadge) modelBadge.textContent = "Ollama: no vision model";
+            if (modelSelect) modelSelect.innerHTML = '<option value="">No vision model — run: ollama pull qwen2.5vl:7b</option>';
+        } else {
             if (modelBadge) modelBadge.textContent = `Ollama: ${data.best_vision_model}`;
-
-            // Populate vision model select
-            const modelSelect = document.getElementById("vision-model-select");
-            if (modelSelect && data.vision_models) {
+            if (modelSelect) {
                 modelSelect.innerHTML = "";
                 data.vision_models.forEach(m => {
                     const opt = document.createElement("option");
@@ -82,6 +87,8 @@ document.addEventListener("DOMContentLoaded", async () => {
         }
     } catch (e) {
         console.warn("Could not query Ollama models:", e);
+        const modelBadge = document.getElementById("model-indicator-text");
+        if (modelBadge) modelBadge.textContent = "Ollama: unknown";
     }
 
     // Load projects list
@@ -133,42 +140,12 @@ document.addEventListener("DOMContentLoaded", async () => {
     // Creative Presets Handling
     const presetChips = document.querySelectorAll(".preset-chip");
     const presetsMap = {
-        "photoreal_portrait": {
-            proj: "Portrait_Elena",
-            char: "Elena",
-            trigger: "elena_portrait",
-            desc: "photorealistic human portrait, natural studio lighting, 85mm lens, sharp focus, hyperrealistic"
-        },
-        "anime_manga": {
-            proj: "Anime_Hero_Reel",
-            char: "Ren",
-            trigger: "ren_anime",
-            desc: "vibrant anime illustration, clean cel shading, expressive linework, makoto shinkai aesthetic"
-        },
-        "stylized_3d": {
-            proj: "Stylized3D_Milo",
-            char: "Milo",
-            trigger: "milo_3d",
-            desc: "stylized 3D character render, subsurface scattering, pixar feature aesthetic, soft three-point studio lighting"
-        },
-        "vintage_cartoon": {
-            proj: "Bendy_Vintage_Reel",
-            char: "BendyBot",
-            trigger: "BendyBot",
-            desc: "vintage 1930s rubber hose cel animation, monochrome ink lines, fleischer studio style"
-        },
-        "environment_concept": {
-            proj: "Concept_Citadel",
-            char: "Aethelgard",
-            trigger: "aethelgard_citadel",
-            desc: "monumental alien citadel, sweeping misty canyons, sci-fi matte painting, cinematic lighting, 8k uhd"
-        },
-        "product_design": {
-            proj: "Product_ChronosWatch",
-            char: "ChronosWatch",
-            trigger: "chronos_watch",
-            desc: "luxury product commercial photography, obsidian pedestal, softbox rim lighting, clean industrial design"
-        }
+        "photoreal_portrait": { proj: "Portrait_Project", char: "Person", trigger: "person_v1", type: "person", res: "1024", desc: "photograph, natural skin texture, realistic lighting", subj: "" },
+        "anime_manga":        { proj: "Anime_Character", char: "Hero", trigger: "hero_anime_v1", type: "character", res: "1024", desc: "anime illustration, clean cel shading, crisp line art", subj: "" },
+        "stylized_3d":        { proj: "Stylized3D_Character", char: "Milo", trigger: "milo_3d_v1", type: "character", res: "1024", desc: "stylized 3D render, subsurface scattering, soft studio lighting", subj: "" },
+        "vintage_cartoon":    { proj: "Vintage_Animation", char: "Toon", trigger: "toon_vintage_v1", type: "character", res: "1024", desc: "vintage cel animation, ink outlines, film grain", subj: "" },
+        "environment_concept":{ proj: "Concept_World", char: "Citadel", trigger: "citadel_world_v1", type: "environment", res: "1024", desc: "concept art, matte painting, cinematic composition", subj: "" },
+        "product_design":     { proj: "Product_Shoot", char: "Product", trigger: "product_v1", type: "product", res: "1024", desc: "studio product photography, softbox lighting, clean backdrop", subj: "" }
     };
 
     presetChips.forEach(chip => {
@@ -178,14 +155,9 @@ document.addEventListener("DOMContentLoaded", async () => {
             const key = chip.getAttribute("data-preset");
             const p = presetsMap[key];
             if (p) {
-                const elProj = document.getElementById("modal-proj-name");
-                const elChar = document.getElementById("modal-char-name");
-                const elTrig = document.getElementById("modal-trigger-token");
-                const elStyle = document.getElementById("modal-style-desc");
-                if (elProj) elProj.value = p.proj;
-                if (elChar) elChar.value = p.char;
-                if (elTrig) elTrig.value = p.trigger;
-                if (elStyle) elStyle.value = p.desc;
+                const setV = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+                setV("modal-proj-name", p.proj); setV("modal-char-name", p.char); setV("modal-trigger-token", p.trigger);
+                setV("modal-style-desc", p.desc); setV("modal-subject-type", p.type); setV("modal-base-resolution", p.res); setV("modal-subject-desc", p.subj);
             }
         });
     });
@@ -206,14 +178,19 @@ document.addEventListener("DOMContentLoaded", async () => {
                         project_name: projName,
                         character_name: charName,
                         trigger_token: triggerToken,
-                        style_description: styleDesc
+                        style_description: styleDesc,
+                        subject_type: document.getElementById("modal-subject-type")?.value || "character",
+                        subject_description: (document.getElementById("modal-subject-desc")?.value || "").trim(),
+                        base_resolution: parseInt(document.getElementById("modal-base-resolution")?.value || "1024", 10)
                     })
                 });
                 const data = await res.json();
                 if (data.success) {
-                    showToast(`Project '${projName}' initialized successfully!`, "success");
+                    showToast(`Project '${projName}' created.`, "success");
                     modal.classList.remove("active");
-                    await loadProjectsList(data.project.folder_structure.Input_Video.replace(/[\\/]Input_Video$/, ""));
+                    await loadProjectsList(data.project_dir);
+                } else {
+                    showToast("Failed to create project: " + (data.detail || "unknown error"), "error");
                 }
             } catch (err) {
                 showToast("Failed to initialize project: " + err, "error");
@@ -304,11 +281,11 @@ async function loadProjectsList(selectPath = null) {
         const select = document.getElementById("project-selector");
         if (!select) return;
 
-        select.innerHTML = '<option value="">-- Select Active Studio Project --</option>';
+        select.innerHTML = '<option value="">-- Select project --</option>';
         data.projects.forEach(p => {
             const opt = document.createElement("option");
             opt.value = p.project_dir;
-            opt.textContent = `${p.project_name} (${p.character_name}) [${p.total_frames} frames]`;
+            opt.textContent = `${p.project_name} · ${p.trigger_token || p.character_name} · ${p.total_frames} img`;
             if (selectPath && p.project_dir === selectPath) {
                 opt.selected = true;
             }
@@ -323,11 +300,10 @@ async function loadProjectsList(selectPath = null) {
             setActiveProject(selectPath);
         }
 
-        select.addEventListener("change", (e) => {
-            if (e.target.value) {
-                setActiveProject(e.target.value);
-            }
-        });
+        if (!select.dataset.bound) {
+            select.dataset.bound = "1";
+            select.addEventListener("change", (e) => { if (e.target.value) setActiveProject(e.target.value); });
+        }
     } catch (e) {
         console.warn("Could not load projects list:", e);
     }
@@ -348,15 +324,15 @@ async function setActiveProject(projectDir) {
 
         // Fill default token inputs in scrubber
         const tokenInput = document.getElementById("char-token-input");
-        if (tokenInput && data.metadata) {
-            tokenInput.value = data.metadata.trigger_token || "BendyBot";
-        }
+        if (tokenInput && data.metadata) tokenInput.value = data.metadata.trigger_token || "";
         const styleInput = document.getElementById("style-token-input");
-        if (styleInput && data.metadata) {
-            styleInput.value = data.metadata.style_token || "vintage 1930s rubber hose cel animation";
-        }
+        if (styleInput && data.metadata) styleInput.value = data.metadata.style_token || "";
+        const resSel = document.getElementById("extract-resolution");
+        if (resSel && data.metadata && data.metadata.base_resolution) resSel.value = String(data.metadata.base_resolution);
+        AppState.datasetCount = data.dataset ? data.dataset.total_count : 0;
+        if (window.Scrubber) window.Scrubber.refreshProjectVideos();
 
-        showToast(`Loaded project: ${data.metadata ? data.metadata.project_name : 'Project'}`, "success");
+        showToast(`Project: ${data.metadata ? data.metadata.project_name : 'Project'}`, "info");
 
         if (window.Gallery) window.Gallery.refresh();
         if (window.Training) window.Training.audit();

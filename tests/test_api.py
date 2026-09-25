@@ -1,145 +1,92 @@
 from pathlib import Path
-import pytest
+
 from fastapi.testclient import TestClient
+
 from app.main import app
 
 client = TestClient(app)
 
+
 def test_api_health_and_index():
-    res = client.get("/")
-    assert res.status_code == 200
+    assert client.get("/").status_code == 200
+    info = client.get("/api/system/info").json()
+    assert info["app_name"] == "Geekatplay LoRA Maker"
+
 
 def test_api_project_lifecycle(temp_project_dir):
-    # 1. Init project
-    init_res = client.post("/api/projects/init", json={
-        "project_dir": temp_project_dir,
-        "project_name": "API_Studio",
-        "character_name": "BendyBot",
-        "style_description": "vintage 1930s rubber hose"
-    })
+    init_res = client.post("/api/projects/init", json={"project_dir": temp_project_dir, "project_name": "API_Project", "character_name": "Robot", "trigger_token": "robot v1!", "style_description": "3d render", "subject_type": "character", "subject_description": "a small silver robot"})
     assert init_res.status_code == 200
     data = init_res.json()
     assert data["success"] is True
-    assert data["project"]["project_name"] == "API_Studio"
+    assert data["project"]["trigger_token"] == "robotv1"
+    assert data["project"]["subject_description"] == "a small silver robot"
+    info = client.get(f"/api/projects/info?project_dir={temp_project_dir}").json()
+    assert info["metadata"]["character_name"] == "Robot"
+    assert info["dataset"]["total_count"] == 0
+    upd = client.post("/api/projects/update", json={"project_dir": temp_project_dir, "style_token": "photo", "base_resolution": 768})
+    assert upd.status_code == 200 and upd.json()["project"]["base_resolution"] == 768
 
-    # 2. Get project info
-    info_res = client.get(f"/api/projects/info?project_dir={temp_project_dir}")
-    assert info_res.status_code == 200
-    info_data = info_res.json()
-    assert info_data["metadata"]["character_name"] == "BendyBot"
-    assert info_data["dataset"]["total_count"] == 0
 
-def test_api_video_probe_and_frame_cut(sample_video_path, temp_project_dir):
-    # Init project first
-    client.post("/api/projects/init", json={
-        "project_dir": temp_project_dir,
-        "project_name": "VideoCutTest",
-        "character_name": "BendyBot"
-    })
-
-    # Probe video info
-    info_res = client.get(f"/api/video/info?video_path={sample_video_path}")
-    assert info_res.status_code == 200
-    v_info = info_res.json()
+def test_api_video_probe_cut_and_auto_extract(sample_video_path, temp_project_dir):
+    client.post("/api/projects/init", json={"project_dir": temp_project_dir, "project_name": "VideoCutTest", "character_name": "Hero", "trigger_token": "hero_v1", "base_resolution": 512})
+    v_info = client.get(f"/api/video/info?video_path={sample_video_path}").json()
     assert v_info["total_frames"] == 48
+    assert "data:image/jpeg;base64," in client.get(f"/api/video/frame?video_path={sample_video_path}&frame_index=5").json()["image_data"]
 
-    # Get frame data URI
-    frame_res = client.get(f"/api/video/frame?video_path={sample_video_path}&frame_index=5")
-    assert frame_res.status_code == 200
-    assert "data:image/jpeg;base64," in frame_res.json()["image_data"]
+    cut = client.post("/api/video/cut_frame", json={"video_path": sample_video_path, "frame_index": 12, "project_dir": temp_project_dir, "auto_caption": False})
+    assert cut.status_code == 200
+    cut_data = cut.json()
+    assert cut_data["frame"]["file_name"] == "hero_v1_000012.png"
+    assert (cut_data["frame"]["width"], cut_data["frame"]["height"]) == (512, 512)
 
-    # Cut Frame (without live ollama network block for fast deterministic test)
-    cut_res = client.post("/api/video/cut_frame", json={
-        "video_path": sample_video_path,
-        "frame_index": 12,
-        "project_dir": temp_project_dir,
-        "character_token": "BendyBot",
-        "style_token": "vintage rubber hose",
-        "auto_caption": False
-    })
-    assert cut_res.status_code == 200
-    cut_data = cut_res.json()
-    assert cut_data["success"] is True
-    assert cut_data["frame"]["frame_index"] == 12
-    assert Path(cut_data["frame"]["file_path"]).exists()
+    job = client.post("/api/video/auto_extract", json={"video_path": sample_video_path, "project_dir": temp_project_dir, "count": 4, "method": "even", "min_sharpness": 0, "dedupe_distance": 0, "auto_caption": False}).json()
+    assert job["success"] is True
+    import time
+
+    for _ in range(100):
+        st = client.get(f"/api/video/job?job_id={job['job_id']}").json()
+        if st["status"] in ("completed", "failed"):
+            break
+        time.sleep(0.1)
+    assert st["status"] == "completed", st
+    assert st["result"]["extracted"] == 4
+    frames = client.get(f"/api/datasets/frames?project_dir={temp_project_dir}").json()
+    assert frames["total_count"] == 5
+
 
 def test_api_captions_and_dataset(temp_project_dir):
-    client.post("/api/projects/init", json={
-        "project_dir": temp_project_dir,
-        "project_name": "CaptionTest",
-        "character_name": "BendyBot"
-    })
-
-    keyframes_dir = Path(temp_project_dir) / "Keyframes_Out"
-    img_path = keyframes_dir / "BendyBot_00001.png"
+    client.post("/api/projects/init", json={"project_dir": temp_project_dir, "project_name": "CaptionTest", "character_name": "Subject"})
+    img_path = Path(temp_project_dir) / "Keyframes_Out" / "Subject_00001.png"
     img_path.write_bytes(b"dummy")
+    assert client.put("/api/datasets/caption", json={"image_path": str(img_path), "caption": "Subject, smiling"}).status_code == 200
+    frames = client.get(f"/api/datasets/frames?project_dir={temp_project_dir}").json()
+    assert frames["total_count"] == 1 and frames["captioned_count"] == 1
+    models = client.get("/api/captions/models").json()
+    assert "vision_models" in models and "caption_styles" in models
+    assert client.get(f"/api/captions/batch/status?project_dir={temp_project_dir}").json()["status"] == "idle"
 
-    # Update caption
-    up_res = client.put("/api/datasets/caption", json={
-        "image_path": str(img_path),
-        "caption": "BendyBot, smiling cel scan"
-    })
-    assert up_res.status_code == 200
-
-    # List frames
-    frames_res = client.get(f"/api/datasets/frames?project_dir={temp_project_dir}")
-    assert frames_res.status_code == 200
-    frames_data = frames_res.json()
-    assert frames_data["total_count"] == 1
-    assert frames_data["captioned_count"] == 1
 
 def test_api_supervisor_endpoints(temp_project_dir):
-    # Models discovery
     models_res = client.get("/api/supervisor/models")
     assert models_res.status_code == 200
     assert "best_vision_model" in models_res.json()
+    chat = client.post("/api/supervisor/chat", json={"message": "Which models are supported?", "project_dir": temp_project_dir}).json()
+    assert chat["tool_called"] == "get_available_models"
+    assert "Available trainers" in chat["reply"]
+    script = client.post("/api/supervisor/script", json={"character_name": "hero_v1", "premise": "Escaping an assembly line", "num_scenes": 2, "project_dir": temp_project_dir}).json()
+    assert len(script["script"]["scenes"]) == 2
 
-    # Chat with supervisor
-    chat_res = client.post("/api/supervisor/chat", json={
-        "message": "Which models are supported?",
-        "project_dir": temp_project_dir
-    })
-    assert chat_res.status_code == 200
-    assert "Model Vault" in chat_res.json()["reply"]
-
-    # Script generation
-    script_res = client.post("/api/supervisor/script", json={
-        "character_name": "BendyBot",
-        "premise": "Escaping an assembly line",
-        "num_scenes": 2,
-        "project_dir": temp_project_dir
-    })
-    assert script_res.status_code == 200
-    assert len(script_res.json()["script"]["scenes"]) == 2
 
 def test_api_training_endpoints(temp_project_dir):
-    client.post("/api/projects/init", json={
-        "project_dir": temp_project_dir,
-        "project_name": "TrainAPITest",
-        "character_name": "BendyBot"
-    })
-
-    # Profile FLUX
-    prof_res = client.get("/api/training/profile?base_model_id=flux-1-dev")
-    assert prof_res.status_code == 200
-    assert prof_res.json()["recommended_parameters"]["rank"] == 16
-
-    # Profile Qwen Image
-    qwen_res = client.get("/api/training/profile?base_model_id=qwen-image")
-    assert qwen_res.status_code == 200
-    assert qwen_res.json()["model_info"]["name"] == "Qwen Image (DiT / Qwen2.5-VL)"
-
-    # Profile Z-Image
-    z_res = client.get("/api/training/profile?base_model_id=z-image")
-    assert z_res.status_code == 200
-    assert z_res.json()["model_info"]["name"] == "Z-Image (Zhipu / Zero-terminal DiT)"
-
-    # Audit
-    audit_res = client.get(f"/api/training/audit?project_dir={temp_project_dir}")
-    assert audit_res.status_code == 200
-    assert audit_res.json()["is_ready_for_training"] is False
-
-    # Status
-    status_res = client.get(f"/api/training/status?project_dir={temp_project_dir}")
-    assert status_res.status_code == 200
-    assert status_res.json()["status"] == "idle"
+    client.post("/api/projects/init", json={"project_dir": temp_project_dir, "project_name": "TrainAPITest", "character_name": "Subject"})
+    caps = client.get("/api/training/capabilities?include_models=false").json()
+    assert {a["id"] for a in caps["architectures"]} >= {"sdxl-1.0", "sd-1.5", "flux-1-dev"}
+    prof = client.get("/api/training/profile?base_model_id=flux-1-dev").json()
+    assert prof["recommended_parameters"]["rank"] == 16
+    tune = client.get(f"/api/training/auto_tune?project_dir={temp_project_dir}&base_model=sd-1.5").json()
+    assert tune["family"] == "sd15" and tune["resolution"] in (512, 768)
+    audit = client.get(f"/api/training/audit?project_dir={temp_project_dir}").json()
+    assert audit["is_ready_for_training"] is False
+    assert client.get(f"/api/training/status?project_dir={temp_project_dir}").json()["status"] == "idle"
+    runtime = client.get("/api/system/runtime").json()
+    assert "builtin" in runtime and "kohya" in runtime

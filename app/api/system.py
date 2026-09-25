@@ -16,7 +16,7 @@ GENERAL_PRESETS = [
         "category": "Photorealism",
         "icon": "👤",
         "description": "Crisp human likeness, skin texture, studio lighting, and photorealistic focal depth.",
-        "recommended_base": "flux-1-dev",
+        "recommended_base": "sdxl-1.0",
         "suggested_trigger": "ohwx_person",
         "default_rank": 32,
         "test_prompts": [
@@ -64,7 +64,7 @@ GENERAL_PRESETS = [
         "category": "3D Render",
         "icon": "🧸",
         "description": "Rich 3D character design, subsurface scattering, Pixar/DreamWorks feature aesthetic, and clay render.",
-        "recommended_base": "flux-1-dev",
+        "recommended_base": "sdxl-1.0",
         "suggested_trigger": "stylized3d_char",
         "default_rank": 32,
         "test_prompts": [
@@ -80,7 +80,7 @@ GENERAL_PRESETS = [
         "category": "Environment",
         "icon": "🪐",
         "description": "Sweeping cinematic vistas, architectural designs, matte painting, and atmospheric worldbuilding.",
-        "recommended_base": "flux-1-dev",
+        "recommended_base": "sdxl-1.0",
         "suggested_trigger": "concept_world",
         "default_rank": 32,
         "test_prompts": [
@@ -142,7 +142,7 @@ class UpdateSettingsRequest(BaseModel):
     EXTRA_MODEL_PATHS: Optional[List[str]] = None
     DOWNLOAD_DIR: Optional[str] = None
     KOHYA_ROOT: Optional[str] = None
-    KOHYA_FALLBACK_ROOT: Optional[str] = None
+    KOHYA_PYTHON: Optional[str] = None
     OLLAMA_HOST: Optional[str] = None
 
 class ModelPathRequest(BaseModel):
@@ -156,6 +156,21 @@ class ScanModelsRequest(BaseModel):
 def get_user_settings():
     """Retrieve user configured model folders, download paths, and drive storage stats."""
     return SettingsService.get_user_settings()
+
+
+@router.get("/settings/autodetect")
+def autodetect_paths():
+    """Best-effort discovery of ComfyUI model folders and kohya sd-scripts checkouts on this machine."""
+    return {"success": True, **SettingsService.autodetect()}
+
+
+@router.get("/runtime")
+def runtime_status():
+    """Trainer backends (built-in / kohya) and accelerator details."""
+    from app.services.runtime_service import RuntimeService
+    from app.services.training_service import TrainingService
+    RuntimeService._kohya_probe_cache.clear()
+    return {"builtin": TrainingService.builtin_status(), "kohya": RuntimeService.kohya_status(), "accelerator": RuntimeService.accelerator_profile()}
 
 @router.post("/settings")
 def save_user_settings(req: UpdateSettingsRequest):

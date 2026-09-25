@@ -67,7 +67,9 @@ const SettingsManager = {
             setVal("cfg-download-dir", data.DOWNLOAD_DIR);
             setVal("cfg-comfyui-root", data.COMFYUI_ROOT);
             setVal("cfg-kohya-root", data.KOHYA_ROOT);
+            setVal("cfg-kohya-python", data.KOHYA_PYTHON);
             setVal("cfg-ollama-host", data.OLLAMA_HOST);
+            this.loadRuntimeStatus();
 
             // Render multi-location model directories list
             this.renderModelPathsList(data.MODELS_DIR, data.EXTRA_MODEL_PATHS || [], data.drives || {});
@@ -223,7 +225,8 @@ const SettingsManager = {
 
         setIndicator("status-download-dir", status.download_dir_exists);
         setIndicator("status-comfyui", status.comfyui_exists);
-        setIndicator("status-kohya", status.kohya_root_exists || status.kohya_fallback_exists);
+        setIndicator("status-kohya", status.kohya_root_exists);
+        setIndicator("status-kohya-python", status.kohya_python_exists);
     },
 
     async scanModels(specificDir = null) {
@@ -279,13 +282,13 @@ const SettingsManager = {
                                 <span style="color: var(--text-dim);">Checkpoints:</span> <strong style="color: #fff;">${cats.checkpoints?.count || 0}</strong>
                             </div>
                             <div style="background: rgba(0,0,0,0.3); padding: 6px 10px; border-radius: 6px;">
-                                <span style="color: var(--text-dim);">UNet (FLUX):</span> <strong style="color: #fff;">${cats.unet?.count || 0}</strong>
+                                <span style="color: var(--text-dim);">UNet / diffusion:</span> <strong style="color: #fff;">${(cats.unet?.count || 0) + (cats.diffusion_models?.count || 0)}</strong>
                             </div>
                             <div style="background: rgba(0,0,0,0.3); padding: 6px 10px; border-radius: 6px;">
-                                <span style="color: var(--text-dim);">Video Models:</span> <strong style="color: #fff;">${cats.diffusion_models?.count || 0}</strong>
+                                <span style="color: var(--text-dim);">Text encoders:</span> <strong style="color: #fff;">${(cats.clip?.count || 0) + (cats.text_encoders?.count || 0)}</strong>
                             </div>
                             <div style="background: rgba(0,0,0,0.3); padding: 6px 10px; border-radius: 6px;">
-                                <span style="color: var(--text-dim);">Text Encoders:</span> <strong style="color: #fff;">${cats.clip?.count || 0}</strong>
+                                <span style="color: var(--text-dim);">SDXL / SD1.5 bases:</span> <strong style="color: #fff;">${(cats.checkpoints?.models || []).filter(m => ["sdxl","sd15","sd2"].includes(m.family)).length}</strong>
                             </div>
                             <div style="background: rgba(0,0,0,0.3); padding: 6px 10px; border-radius: 6px;">
                                 <span style="color: var(--text-dim);">VAEs:</span> <strong style="color: #fff;">${cats.vae?.count || 0}</strong>
@@ -304,10 +307,35 @@ const SettingsManager = {
         }
     },
 
+    async loadRuntimeStatus() {
+        const box = document.getElementById("runtime-status-box");
+        if (!box) return;
+        try {
+            const rt = await fetch("/api/system/runtime").then(r => r.json());
+            const b = rt.builtin || {}, k = rt.kohya || {}, a = rt.accelerator || {};
+            box.innerHTML = `
+                <div>${b.available ? "✅" : "⛔"} <strong>Built-in trainer</strong> (SD1.5 / SD2 / SDXL): ${b.reason || ""}</div>
+                <div>${k.available ? "✅" : "⛔"} <strong>kohya sd-scripts</strong> (FLUX / SD3): ${k.reason || ""}${k.hint ? ` — ${k.hint}` : ""}</div>
+                <div style="margin-top:4px;">Accelerator: ${a.backend} · torch ${a.torch_version || "?"} · ${a.platform}</div>`;
+        } catch (e) {
+            box.textContent = "Trainer status unavailable.";
+        }
+    },
+
     async autoDetectPaths() {
-        showToast("Auto-probing local drives for model libraries and ComfyUI...", "info");
-        await this.loadSettings();
-        await this.scanModels();
+        showToast("Probing common ComfyUI / kohya locations…", "info");
+        try {
+            const d = await fetch("/api/system/settings/autodetect").then(r => r.json());
+            const setIfEmpty = (id, v) => { const el = document.getElementById(id); if (el && v && !el.value) el.value = v; };
+            setIfEmpty("cfg-comfyui-root", d.comfyui_root);
+            setIfEmpty("cfg-download-dir", d.models_dir);
+            setIfEmpty("cfg-kohya-root", d.kohya_root);
+            setIfEmpty("cfg-kohya-python", d.kohya_python);
+            if (d.models_dir) await this.addModelPath(d.models_dir);
+            showToast(`Found: ComfyUI ${d.comfyui_root ? "✓" : "✗"}, kohya ${d.kohya_root ? "✓" : "✗"}. Review the fields and press Save.`, d.comfyui_root || d.kohya_root ? "success" : "info");
+        } catch (e) {
+            showToast("Auto-detect failed: " + e.message, "error");
+        }
     },
 
     async saveSettings() {
@@ -317,6 +345,7 @@ const SettingsManager = {
             DOWNLOAD_DIR: val("cfg-download-dir"),
             COMFYUI_ROOT: val("cfg-comfyui-root"),
             KOHYA_ROOT: val("cfg-kohya-root"),
+            KOHYA_PYTHON: val("cfg-kohya-python"),
             OLLAMA_HOST: val("cfg-ollama-host")
         };
 
@@ -331,7 +360,7 @@ const SettingsManager = {
             });
             const data = await res.json();
 
-            showToast("Configuration saved! All model locations indexed and downloads redirected.", "success");
+            showToast("Settings saved.", "success");
             this.closeModal();
 
             // Refresh model capabilities and base checkpoints

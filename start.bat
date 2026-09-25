@@ -5,8 +5,8 @@ title "Geekatplay LoRA Maker Studio - Vladimir Chopine"
 cd /d "%~dp0"
 
 echo ==============================================================
-echo   Geekatplay LoRA Maker Studio v2.0.0
-echo   Universal AI LoRA Assets Maker and Multi-Agent Studio
+echo   Geekatplay LoRA Maker v3.0.0
+echo   Video - dataset - captions - real LoRA training - A/B test
 echo   Vladimir Chopine (Geekatplay Studio)
 echo   https://github.com/GeekatplayStudio/LoraMaker.git
 echo ==============================================================

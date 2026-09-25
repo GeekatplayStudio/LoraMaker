@@ -23,6 +23,13 @@ from app.api import (
 # Initialize logging capture for diagnostics console
 DiagnosticsService.setup_logging_hook()
 
+# Point HuggingFace / torch caches at the configured download folder
+try:
+    from app.services.settings_service import SettingsService
+    SettingsService.apply_env_from_settings()
+except Exception:
+    pass
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     import asyncio
@@ -51,7 +58,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title=settings.APP_NAME,
-    description="Universal AI LoRA Assets Maker, Frame Scrubber, and Multi-Agent Creative Studio by Geekatplay Studio (Vladimir Chopine)",
+    description="Video/image → captioned dataset → real LoRA training → A/B evaluation. Geekatplay Studio (Vladimir Chopine)",
     version=settings.VERSION,
     lifespan=lifespan
 )

@@ -78,10 +78,12 @@ Write-Host "`n[INFO] Installing studio packages from requirements.txt..." -Foreg
 # 7. Verification
 Write-Host "`n[INFO] Verifying environment health..." -ForegroundColor Cyan
 & $venvPython -c "import torch; print(f'  [OK] PyTorch: {torch.__version__} | CUDA: {torch.cuda.is_available()} | GPU: {torch.cuda.get_device_name(0) if torch.cuda.is_available() else ''CPU''}')"
-& $venvPython -c "import diffusers, transformers, cv2, fastapi, uvicorn, safetensors, ollama; print('  [OK] Diffusers, Transformers, OpenCV, Ollama, & FastAPI loaded cleanly!')"
+& $venvPython -c "import diffusers, transformers, peft, accelerate, cv2, fastapi, uvicorn, safetensors, ollama; print('  [OK] Diffusers, PEFT, Transformers, OpenCV, Ollama and FastAPI loaded cleanly!')"
+& $venvPython -c "import bitsandbytes" 2>$null; if ($LASTEXITCODE -ne 0) { Write-Host '  [WARN] bitsandbytes not available: the trainer will use plain AdamW (a bit more VRAM).' -ForegroundColor Yellow }
 
 Write-Host "`n==============================================================" -ForegroundColor Green
 Write-Host "  ✨ Geekatplay LoRA Maker installation completed successfully!" -ForegroundColor Green
 Write-Host "  Launch anytime with: .\start.bat or .\start.ps1" -ForegroundColor Yellow
+Write-Host "  Optional (FLUX / SD3 training): .\install_kohya.ps1" -ForegroundColor Yellow
 Write-Host "==============================================================" -ForegroundColor Green
 Write-Host ""

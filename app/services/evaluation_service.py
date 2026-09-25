@@ -1,23 +1,41 @@
-import os
-import json
-import time
-import math
-import logging
+"""Evaluation of trained LoRAs: inspection, provenance, real test renders,
+A/B comparison against the untouched base model, and ComfyUI deployment.
+
+Inference runs through diffusers on whatever base checkpoint the user picks
+(SD 1.x / 2.x / SDXL, single-file or diffusers folder).  Architectures the
+local inference engine cannot run (FLUX, video) get a ComfyUI workflow instead
+of a fake picture.
+"""
+
+from __future__ import annotations
+
 import hashlib
-from pathlib import Path
-from typing import Dict, Any, List, Optional
+import json
+import logging
+import math
+import os
+import re
 import shutil
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from app.core.architectures import ARCHITECTURES, get_architecture
+from app.services.model_registry import ModelRegistry
 
 logger = logging.getLogger(__name__)
 
-class EvaluationService:
-    """
-    Evaluates trained LoRA models, parses safetensors weight matrices,
-    computes mathematical weight delta norms, produces convergence analytics,
-    generates tailored test prompts, renders preview test cels, and manages
-    deployment to local ComfyUI installations.
-    """
+INFERENCE_FAMILIES = {"sd15", "sd2", "sdxl"}
+ALLOWED_ENGINES = ("kohya sd-scripts", "built-in diffusers/peft", "diffusers/peft", "external")
 
+
+class EvaluationService:
+    _pipe = None
+    _pipe_key: Optional[str] = None
+    _pipe_family: Optional[str] = None
+    _cached_ckpt_path: Optional[str] = None
+
+    # ------------------------------------------------------------------ utils
     @staticmethod
     def _sha256(path: Path) -> str:
         digest = hashlib.sha256()
@@ -28,16 +46,13 @@ class EvaluationService:
 
     @classmethod
     def get_output_dir(cls, project_dir: str) -> Path:
-        """Returns the Training/output directory for a project."""
-        p_dir = Path(project_dir)
-        out_dir = p_dir / "Training" / "output"
-
+        out_dir = Path(project_dir) / "Training" / "output"
         out_dir.mkdir(parents=True, exist_ok=True)
         return out_dir
 
+    # ------------------------------------------------------------------ provenance
     @classmethod
     def _verified_metrics(cls, model_file: Path) -> Dict[str, Any]:
-        """Return recorded provenance only when it belongs to this exact artifact."""
         metrics = model_file.with_suffix(".metrics.json")
         if not metrics.is_file():
             return {"verified": False, "reason": "No training provenance file."}
@@ -45,861 +60,605 @@ class EvaluationService:
             data = json.loads(metrics.read_text(encoding="utf-8"))
         except Exception as exc:
             return {"verified": False, "reason": f"Unreadable provenance: {exc}"}
-        if data.get("verified") is not True and data.get("exit_code") != 0:
-            return {"verified": False, "reason": "Training provenance is incomplete or unverified."}
-        allowed_engines = {"Kohya sd-scripts", "Diffusers/PEFT", "Diffusers Native / PyTorch Engine", "PyTorch/Diffusers"}
-        rec_engine = data.get("training_engine", "")
-        if rec_engine and not any(allowed.lower() in rec_engine.lower() for allowed in allowed_engines):
-            return {"verified": False, "reason": f"Training engine '{rec_engine}' is not an allow-listed trainer."}
-        if data.get("exit_code") not in (0, None):
-            return {"verified": False, "reason": "Recorded trainer did not exit successfully."}
-        if not model_file.is_file():
-            return {"verified": False, "reason": "Artifact file not found."}
+        if data.get("verified") is not True or data.get("exit_code") not in (0, None):
+            return {"verified": False, "reason": "Training provenance is incomplete or the trainer did not exit successfully."}
+        engine = str(data.get("training_engine", "")).lower()
+        if engine and not any(a in engine for a in ALLOWED_ENGINES):
+            return {"verified": False, "reason": f"Training engine '{data.get('training_engine')}' is not an allow-listed trainer."}
         if data.get("output_sha256") and cls._sha256(model_file) != data["output_sha256"]:
-            return {"verified": False, "reason": "Artifact content does not match its training provenance."}
+            return {"verified": False, "reason": "Artifact content does not match its training provenance (file was modified or replaced)."}
         return {"verified": True, "data": data}
 
     @classmethod
     def _artifact_truth(cls, model_file: Path) -> Dict[str, Any]:
+        """Inspect a safetensors file and decide whether it is a usable LoRA and where it came from."""
         if not model_file.is_file():
             return {"verified": False, "reason": "Model file not found."}
-
-        # Check size: if smaller than 500KB, it's definitely a legacy dummy stub
         stat = model_file.stat()
-        if stat.st_size < 500 * 1024:
-            return {
-                "verified": False,
-                "reason": "Legacy mock stub (< 1 MB). Launch a training run to generate real weights.",
-                "is_stub": True,
-            }
-
-        # Open safetensors and inspect structure directly
+        if stat.st_size < 64 * 1024:
+            return {"verified": False, "reason": "File is too small to be a LoRA adapter.", "is_stub": True}
         try:
             from safetensors import safe_open
+
             with safe_open(str(model_file), framework="pt", device="cpu") as handle:
                 keys = list(handle.keys())
                 metadata = handle.metadata() or {}
         except Exception as exc:
             return {"verified": False, "reason": f"Invalid safetensors artifact: {exc}"}
 
-        # Count adapter pairs (down weights)
-        pairs = sum(k.endswith(".lora_down.weight") or ".lora_A." in k or ".down." in k for k in keys)
-        if pairs < 10 and len(keys) < 20:
-            return {"verified": False, "reason": "Artifact lacks sufficient LoRA adapter tensor pairs."}
+        pairs = sum(1 for k in keys if k.endswith(".lora_down.weight") or ".lora_A." in k or k.endswith(".lora_down") or ".down." in k)
+        if pairs < 4:
+            return {"verified": False, "reason": "Artifact lacks LoRA adapter tensor pairs (not a LoRA)."}
 
-        # Check for sidecar provenance or derive from safetensors header metadata
-        metrics_provenance = cls._verified_metrics(model_file)
-        if metrics_provenance["verified"]:
-            data = dict(metrics_provenance["data"])
+        info = ModelRegistry.classify_checkpoint(model_file)
+        family = info.get("family", "unknown")
+        arch_meta = metadata.get("modelspec.architecture", "") or metadata.get("ss_base_model_version", "")
+        arch_id = next((a["id"] for a in ARCHITECTURES if family in a["checkpoint_families"]), None)
+
+        prov = cls._verified_metrics(model_file)
+        if prov["verified"]:
+            data = dict(prov["data"])
+            provenance = "verified"
         else:
-            raw_arch = metadata.get("modelspec.architecture", "") or metadata.get("ss_base_model_version", "")
-            lower_name = model_file.name.lower()
-
-            if "sdxl" in lower_name or "sdxl" in raw_arch.lower() or "sd_xl" in raw_arch.lower():
-                base_model = "sdxl-1.0"
-                arch_clean = "SDXL 1.0"
-            elif "flux" in lower_name or "flux" in raw_arch.lower():
-                base_model = "flux-1-dev"
-                arch_clean = "FLUX.1 [dev]"
-            elif "qwen" in lower_name or "qwen" in raw_arch.lower():
-                base_model = "qwen-image"
-                arch_clean = "Qwen2.5-VL / Qwen-Image"
-            elif "wan" in lower_name or "wan" in raw_arch.lower():
-                base_model = "wan-2.1-t2v"
-                arch_clean = "Wan 2.1 Video"
-            elif "ltx" in lower_name or "ltx" in raw_arch.lower():
-                base_model = "ltx-video-turbo"
-                arch_clean = "LTX-Video ⚡ Turbo"
-            else:
-                base_model = metadata.get("ss_sd_model_name", "sdxl-1.0")
-                arch_clean = raw_arch or base_model
-
-            if "ss_network_module" in metadata or "ss_sd_scripts_commit_hash" in metadata:
-                engine = "Kohya sd-scripts"
-            elif "diffusers" in metadata.get("modelspec.description", "").lower():
-                engine = "Diffusers/PEFT"
-            else:
-                engine = "Kohya sd-scripts" if pairs > 100 else "Diffusers/PEFT"
-
-            total_steps = int(metadata.get("ss_steps", 0)) if metadata.get("ss_steps") else None
+            engine = "Kohya sd-scripts" if ("ss_sd_scripts_commit_hash" in metadata or metadata.get("ss_network_module")) and "geekatplay" not in metadata.get("ss_training_engine", "") else ("Built-in Diffusers/PEFT" if "geekatplay" in metadata.get("ss_training_engine", "") else "external / unknown")
+            history = []
+            try:
+                history = json.loads(metadata.get("ss_loss_history", "[]"))
+            except Exception:
+                pass
             data = {
-                "base_model": base_model,
-                "architecture": arch_clean,
+                "base_model": arch_id or family,
+                "architecture": arch_meta or family,
                 "training_engine": engine,
-                "total_steps": total_steps,
-                "lora_rank": int(metadata.get("ss_network_dim", 16)) if metadata.get("ss_network_dim") else 16,
-                "lora_alpha": float(metadata.get("ss_network_alpha", 16)) if metadata.get("ss_network_alpha") else 16,
+                "total_steps": int(metadata["ss_steps"]) if str(metadata.get("ss_steps", "")).isdigit() else None,
+                "epochs": int(metadata["ss_num_epochs"]) if str(metadata.get("ss_num_epochs", "")).isdigit() else None,
+                "lora_rank": int(metadata["ss_network_dim"]) if str(metadata.get("ss_network_dim", "")).isdigit() else None,
+                "lora_alpha": float(metadata["ss_network_alpha"]) if re.fullmatch(r"[0-9.]+", str(metadata.get("ss_network_alpha", ""))) else None,
+                "learning_rate": metadata.get("ss_learning_rate"),
+                "trigger_token": metadata.get("ss_trigger_token"),
+                "loss_history": history,
+                "initial_loss": history[0]["loss"] if history else None,
+                "final_loss": history[-1]["loss"] if history else None,
+                "provenance_note": prov.get("reason"),
             }
+            provenance = "metadata_only"
 
-        # Format clean display base model
-        model = str(data.get("base_model", ""))
-        if "sdxl" in model.lower() or "sd_xl" in model.lower():
-            data["clean_base_model"] = "SDXL 1.0"
-        elif "flux" in model.lower():
-            data["clean_base_model"] = "FLUX.1 [dev]"
-        elif "qwen" in model.lower():
-            data["clean_base_model"] = "Qwen2.5-VL / Qwen-Image"
-        elif "wan" in model.lower():
-            data["clean_base_model"] = "Wan 2.1 Video"
-        elif "ltx" in model.lower():
-            data["clean_base_model"] = "LTX-Video ⚡ Turbo"
-        else:
-            data["clean_base_model"] = model or "SDXL 1.0"
-
-        return {
-            "verified": True,
-            "data": data,
-            "tensor_count": len(keys),
-            "adapter_pairs": pairs,
-            "architecture": metadata.get("modelspec.architecture", data.get("clean_base_model")),
-        }
+        data.setdefault("family", family)
+        data["clean_base_model"] = get_architecture(arch_id)["name"] if arch_id else (data.get("architecture") or "Unknown architecture")
+        data["base_model"] = data.get("base_model") or arch_id or family
+        return {"verified": True, "provenance": provenance, "data": data, "tensor_count": len(keys), "adapter_pairs": pairs,
+                "architecture": arch_meta or data["clean_base_model"], "family": family, "arch_id": arch_id, "renderable": family in INFERENCE_FAMILIES}
 
     @classmethod
     def list_trained_models(cls, project_dir: str) -> List[Dict[str, Any]]:
-        """
-        Lists all trained .safetensors files in the project's Training/output directory,
-        validating whether each is a genuine trained LoRA or a legacy stub.
-        """
         out_dir = cls.get_output_dir(project_dir)
         models = []
-
         for f in sorted(out_dir.glob("*.safetensors"), key=lambda x: x.stat().st_mtime, reverse=True):
             stat = f.stat()
-            size_kb = round(stat.st_size / 1024, 1)
-            size_mb = round(stat.st_size / (1024 * 1024), 2)
             truth = cls._artifact_truth(f)
-            metrics_data = truth.get("data", {})
-            is_genuine = truth["verified"]
-            status_label = "Verified real LoRA" if is_genuine else f"Unverified: {truth.get('reason', 'unknown provenance')}"
-
+            data = truth.get("data", {})
+            ok = truth["verified"]
+            if ok:
+                label = "Verified (trained here)" if truth.get("provenance") == "verified" else "Valid LoRA (external / metadata-only provenance)"
+            else:
+                label = f"Unusable: {truth.get('reason', 'unknown')}"
             models.append({
-                "filename": f.name,
-                "filepath": str(f.resolve()),
-                "size_kb": size_kb,
-                "size_mb": size_mb,
-                "is_genuine": is_genuine,
-                "status_label": status_label,
-                "training_engine": metrics_data.get("training_engine") or ("Kohya sd-scripts" if is_genuine else None),
-                "modified_timestamp": stat.st_mtime,
-                "modified_datetime": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(stat.st_mtime)),
-                "base_model_hint": metrics_data.get("clean_base_model") or metrics_data.get("base_model") or "SDXL 1.0",
-                "has_metrics": f.with_suffix(".metrics.json").exists(),
-                "total_steps": metrics_data.get("total_steps"),
-                "epochs": metrics_data.get("epochs"),
-                "final_loss": metrics_data.get("final_loss"),
-                "learning_rate": metrics_data.get("learning_rate"),
-                "is_empty": stat.st_size < 1024,
-                "verified": is_genuine,
-                "is_verified": is_genuine,
-                "is_valid_lora": is_genuine,
-                "artifact_valid": is_genuine,
-                "available": is_genuine,
-                "verification_status": status_label,
+                "filename": f.name, "filepath": str(f.resolve()), "size_kb": round(stat.st_size / 1024, 1), "size_mb": round(stat.st_size / (1024 * 1024), 2),
+                "is_genuine": ok, "verified": ok, "is_verified": ok, "is_valid_lora": ok, "artifact_valid": ok, "available": ok,
+                "provenance": truth.get("provenance", "invalid"), "status_label": label, "verification_status": label,
+                "training_engine": data.get("training_engine"), "family": truth.get("family"), "arch_id": truth.get("arch_id"),
+                "renderable": truth.get("renderable", False), "base_model_hint": data.get("clean_base_model") or "Unknown",
+                "base_checkpoint": data.get("base_checkpoint"), "trigger_token": data.get("trigger_token"),
+                "modified_timestamp": stat.st_mtime, "modified_datetime": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(stat.st_mtime)),
+                "has_metrics": f.with_suffix(".metrics.json").exists(), "total_steps": data.get("total_steps"), "epochs": data.get("epochs"),
+                "final_loss": data.get("final_loss"), "learning_rate": data.get("learning_rate"), "lora_rank": data.get("lora_rank"), "is_empty": stat.st_size < 1024,
             })
-
         return models
 
+    # ------------------------------------------------------------------ inspection
     @classmethod
     def inspect_lora_model(cls, project_dir: str, model_filename: Optional[str] = None) -> Dict[str, Any]:
-        """
-        Deeply inspects a trained .safetensors model:
-        Reads tensors, computes Frobenius norms, rank, alpha, parameter counts,
-        delta weight magnitude, and checks gradient health.
-        """
         out_dir = cls.get_output_dir(project_dir)
-
         if not model_filename:
-            models = cls.list_trained_models(project_dir)
+            models = [m for m in cls.list_trained_models(project_dir) if m["verified"]]
             if not models:
-                return {
-                    "success": False,
-                    "error": "No trained .safetensors models found in Training/output/."
-                }
-            # Pick the largest non-empty or latest model
-            valid_models = [m for m in models if not m["is_empty"]]
-            model_file = Path(valid_models[0]["filepath"]) if valid_models else Path(models[0]["filepath"])
+                return {"success": False, "error": "No usable .safetensors LoRA found in Training/output/."}
+            model_file = Path(models[0]["filepath"])
         else:
             model_file = out_dir / model_filename
             if not model_file.exists():
                 model_file = Path(model_filename)
             if not model_file.exists():
-                return {
-                    "success": False,
-                    "error": f"Model file '{model_filename}' not found."
-                }
+                return {"success": False, "error": f"Model file '{model_filename}' not found."}
 
         truth = cls._artifact_truth(model_file)
         if not truth["verified"]:
-            return {"success": False, "model_name": model_file.name, "error": truth.get("reason", "Artifact provenance is unverified."), "is_verified": False, "artifact_valid": False}
-
-        file_stat = model_file.stat()
-        file_size_kb = round(file_stat.st_size / 1024, 1)
+            return {"success": False, "model_name": model_file.name, "error": truth.get("reason", "Artifact is not a usable LoRA."), "is_verified": False, "artifact_valid": False}
 
         try:
-            from safetensors import safe_open
             import torch
+            from safetensors import safe_open
 
-            tensors_info = []
+            tensors_info, down_norms, up_norms, pair_deltas = [], [], [], []
             total_params = 0
-            down_norms = []
-            up_norms = []
-            inferred_rank = 16
-            inferred_alpha = 16
-            unet_layers = 0
-            text_encoder_layers = 0
-            has_nan_inf = False
-
-            down_weights: Dict[str, torch.Tensor] = {}
-            up_weights: Dict[str, torch.Tensor] = {}
-
+            inferred_rank, has_nan = None, False
+            unet_layers = te_layers = 0
+            downs: Dict[str, Any] = {}
+            ups: Dict[str, Any] = {}
+            alphas: Dict[str, float] = {}
             with safe_open(str(model_file), framework="pt", device="cpu") as f:
-                keys = list(f.keys())
-                for k in keys:
+                for k in f.keys():
                     t = f.get_tensor(k)
-                    shape = list(t.shape)
-                    dtype_str = str(t.dtype).replace("torch.", "")
                     numel = t.numel()
                     total_params += numel
-
-                    norm_val = float(torch.norm(t.float()).item())
+                    norm_val = float(torch.norm(t.float()).item()) if numel else 0.0
                     if math.isnan(norm_val) or math.isinf(norm_val):
-                        has_nan_inf = True
-
-                    if "lora_down" in k:
+                        has_nan = True
+                    if k.endswith(".alpha"):
+                        alphas[k[:-6]] = float(t.float().item()) if numel == 1 else None
+                        continue
+                    base = k
+                    if ".lora_down." in k or ".lora_A." in k:
+                        base = k.split(".lora_down.")[0] if ".lora_down." in k else k.split(".lora_A.")[0]
+                        downs[base] = t.float()
                         down_norms.append(norm_val)
-                        if len(shape) == 2:
-                            inferred_rank = min(shape)
-                        base_key = k.replace(".lora_down.weight", "")
-                        down_weights[base_key] = t.float()
-                    elif "lora_up" in k:
+                        if t.ndim >= 2:
+                            inferred_rank = min(t.shape[:2])
+                    elif ".lora_up." in k or ".lora_B." in k:
+                        base = k.split(".lora_up.")[0] if ".lora_up." in k else k.split(".lora_B.")[0]
+                        ups[base] = t.float()
                         up_norms.append(norm_val)
-                        if len(shape) == 2:
-                            inferred_rank = min(shape)
-                        base_key = k.replace(".lora_up.weight", "")
-                        up_weights[base_key] = t.float()
-
-                    if "lora_unet" in k:
+                    if "lora_unet" in k or "transformer" in k or "unet." in k:
                         unet_layers += 1
-                    elif "lora_te" in k:
-                        text_encoder_layers += 1
+                    elif "lora_te" in k or "text_encoder" in k:
+                        te_layers += 1
+                    if len(tensors_info) < 24:
+                        tensors_info.append({"key": k, "shape": list(t.shape), "dtype": str(t.dtype).replace("torch.", ""), "parameters": numel, "norm": round(norm_val, 6)})
 
-                    tensors_info.append({
-                        "key": k,
-                        "shape": shape,
-                        "dtype": dtype_str,
-                        "parameters": numel,
-                        "norm": round(norm_val, 6)
-                    })
-
-            # Check if metrics json has explicit rank/alpha
-            metrics_path = model_file.with_suffix(".metrics.json")
-            if metrics_path.exists():
+            data = truth["data"]
+            rank = data.get("lora_rank") or inferred_rank or 16
+            alpha = data.get("lora_alpha") or (next(iter(a for a in alphas.values() if a), None)) or rank
+            scale = float(alpha) / max(1, int(rank))
+            for base, w_down in downs.items():
+                w_up = ups.get(base)
+                if w_up is None:
+                    continue
                 try:
-                    m_data = json.loads(metrics_path.read_text(encoding="utf-8"))
-                    inferred_rank = m_data.get("lora_rank", inferred_rank)
-                    inferred_alpha = m_data.get("lora_alpha", inferred_alpha)
+                    d2 = w_down.reshape(w_down.shape[0], -1)
+                    u2 = w_up.reshape(w_up.shape[0], -1)
+                    dw = (u2 @ d2) * scale if u2.shape[1] == d2.shape[0] else (d2 @ u2) * scale
+                    pair_deltas.append(float(torch.norm(dw).item()))
                 except Exception:
-                    pass
-
-            lora_scale = inferred_alpha / max(1, inferred_rank)
-
-            # Compute effective Delta W Frobenius norm: ||(W_down @ W_up) * scale||
-            pair_deltas = []
-            for base_k, w_down in down_weights.items():
-                if base_k in up_weights:
-                    w_up = up_weights[base_k]
-                    try:
-                        # shape down: [H, r], shape up: [r, H] -> delta: [H, H]
-                        if w_down.shape[1] == w_up.shape[0]:
-                            dw = (w_down @ w_up) * lora_scale
-                            pair_deltas.append(float(torch.norm(dw).item()))
-                        elif w_up.shape[1] == w_down.shape[0]:
-                            dw = (w_up @ w_down) * lora_scale
-                            pair_deltas.append(float(torch.norm(dw).item()))
-                    except Exception:
-                        pass
-
-            avg_delta_magnitude = round(sum(pair_deltas) / max(1, len(pair_deltas)), 6) if pair_deltas else 0.0
-            avg_down_norm = round(sum(down_norms) / max(1, len(down_norms)), 6) if down_norms else 0.0
-            avg_up_norm = round(sum(up_norms) / max(1, len(up_norms)), 6) if up_norms else 0.0
-
-            # Determine Health Status
-            if has_nan_inf:
-                health_status = "CRITICAL: NaN/Inf detected in weight matrices."
-                health_grade = "CORRUPTED"
-            elif avg_delta_magnitude > 0.00001:
-                health_status = "OPTIMAL: Active gradient updates present. Non-zero low-rank feature shift confirmed."
-                health_grade = "OPTIMAL"
+                    continue
+            avg_delta = round(sum(pair_deltas) / len(pair_deltas), 6) if pair_deltas else 0.0
+            if has_nan:
+                grade, status = "CORRUPTED", "CRITICAL: NaN/Inf values found in adapter weights."
+            elif avg_delta > 1e-5:
+                grade, status = "OPTIMAL", f"Adapter carries a real weight update (mean ‖ΔW‖ = {avg_delta:.4f} across {len(pair_deltas)} modules)."
             else:
-                health_status = "WARNING: Near-zero delta magnitude. Model weights may not have shifted sufficiently."
-                health_grade = "LOW_DELTA"
+                grade, status = "LOW_DELTA", "Near-zero weight delta: the adapter barely changes the base model (training too short or LR too low)."
 
-            # Check ComfyUI installation readiness
-            comfy_lora_dir = Path("D:/ComfyUI/ComfyUI/models/loras")
-            comfy_deployed = (comfy_lora_dir / model_file.name).exists() if comfy_lora_dir.exists() else False
+            from app.services.settings_service import SettingsService
 
+            comfy_lora_dir = SettingsService.get_comfyui_lora_dir()
+            deployed = bool(comfy_lora_dir and (comfy_lora_dir / model_file.name).exists())
             return {
-                "success": True,
-                "model_name": model_file.name,
-                "filepath": str(model_file.resolve()),
-                "file_size_kb": file_size_kb,
-                "format": "safetensors (float16)",
-                "rank": inferred_rank,
-                "alpha": inferred_alpha,
-                "scale": round(lora_scale, 3),
-                "total_parameters": total_params,
-                "tensor_count": len(tensors_info),
-                "unet_layers": unet_layers,
-                "text_encoder_layers": text_encoder_layers,
-                "avg_down_norm": avg_down_norm,
-                "avg_up_norm": avg_up_norm,
-                "delta_weight_magnitude": avg_delta_magnitude,
-                "health_status": health_status,
-                "health_grade": health_grade,
-                "comfyui_ready": True,
-                "comfyui_deployed": comfy_deployed,
-                "comfyui_path": str((comfy_lora_dir / model_file.name).resolve()) if comfy_lora_dir.exists() else None,
-                "tensors": tensors_info[:12], # Top 12 tensors summary
-                "is_verified": True,
-                "artifact_valid": True,
-                "verification_status": "Verified real LoRA artifact",
+                "success": True, "model_name": model_file.name, "filepath": str(model_file.resolve()), "file_size_kb": round(model_file.stat().st_size / 1024, 1),
+                "format": "safetensors", "rank": rank, "alpha": alpha, "scale": round(scale, 3), "total_parameters": total_params,
+                "tensor_count": truth["tensor_count"], "adapter_pairs": truth["adapter_pairs"], "unet_layers": unet_layers, "text_encoder_layers": te_layers,
+                "avg_down_norm": round(sum(down_norms) / len(down_norms), 6) if down_norms else 0.0, "avg_up_norm": round(sum(up_norms) / len(up_norms), 6) if up_norms else 0.0,
+                "delta_weight_magnitude": avg_delta, "health_status": status, "health_grade": grade,
+                "family": truth.get("family"), "arch_id": truth.get("arch_id"), "base_model": data.get("clean_base_model"), "base_checkpoint": data.get("base_checkpoint"),
+                "training_engine": data.get("training_engine"), "provenance": truth.get("provenance"), "renderable": truth.get("renderable"),
+                "trigger_token": data.get("trigger_token"), "total_steps": data.get("total_steps"),
+                "comfyui_ready": True, "comfyui_deployed": deployed, "comfyui_path": str(comfy_lora_dir / model_file.name) if comfy_lora_dir else None,
+                "tensors": tensors_info, "is_verified": True, "inspection_verified": True, "artifact_valid": True, "verification_status": "Inspected real LoRA tensors",
             }
-        except Exception as e:
-            logger.warning(f"Failed to inspect safetensors {model_file}: {e}")
-            return {
-                "success": False,
-                "model_name": model_file.name,
-                "filepath": str(model_file.resolve()),
-                "file_size_kb": file_size_kb,
-                "format": "safetensors_binary_stub",
-                "rank": 16,
-                "alpha": 16,
-                "scale": 1.0,
-                "total_parameters": 0,
-                "tensor_count": 0,
-                "unet_layers": 0,
-                "text_encoder_layers": 0,
-                "avg_down_norm": 0.0,
-                "avg_up_norm": 0.0,
-                "delta_weight_magnitude": 0.0,
-                "health_status": f"Header notice: {str(e)}",
-                "health_grade": "STUB",
-                "comfyui_ready": False,
-                "comfyui_deployed": False,
-                "tensors": []
-            }
+        except Exception as exc:
+            logger.warning("Failed to inspect %s: %s", model_file, exc)
+            return {"success": False, "model_name": model_file.name, "error": f"Inspection failed: {exc}"}
 
     @classmethod
     def get_training_analytics(cls, project_dir: str, model_filename: Optional[str] = None) -> Dict[str, Any]:
-        """
-        Returns full training analytics: loss convergence curve, dataset health,
-        gradient steps, hardware metrics, and recommended inference settings.
-        """
+        from app.services.dataset_service import DatasetService
+        from app.services.hardware_service import HardwareService
+
         out_dir = cls.get_output_dir(project_dir)
         p_dir = Path(project_dir)
-
-        # 1. Project dataset info
-        from app.services.dataset_service import DatasetService
-        dataset_info = DatasetService.get_project_dataset(project_dir)
+        ds = DatasetService.get_project_dataset(project_dir, include_dims=False)
         meta = DatasetService.load_project_meta(project_dir) or {}
-        char_name = meta.get("character_name", "character")
-        trigger = meta.get("trigger_token", "BendyBot")
-
-        # Telemetry is evidence, not a design-time estimate.  Refuse to draw a
-        # convergence curve unless it came from the verified training record.
+        base = {"project_name": p_dir.name, "character_name": meta.get("character_name", "subject"), "trigger_token": meta.get("trigger_token", ""),
+                "total_dataset_frames": ds["total_count"], "captioned_frames": ds["captioned_count"]}
+        hw = HardwareService.get_hardware_profile()
+        base["hardware"] = {"device": hw["device_name"], "vram_total_gb": hw["total_vram_gb"]}
         selected = out_dir / model_filename if model_filename else None
         if selected is None or not selected.is_file():
-            selected = next((Path(item["filepath"]) for item in cls.list_trained_models(project_dir) if item.get("verified")), None)
-        truth = cls._artifact_truth(selected) if selected else {"verified": False, "reason": "No verified LoRA artifact is available."}
+            selected = next((Path(m["filepath"]) for m in cls.list_trained_models(project_dir) if m["verified"]), None)
+        truth = cls._artifact_truth(selected) if selected else {"verified": False, "reason": "No LoRA artifact is available."}
         if not truth["verified"]:
-            return {"success": False, "metrics_verified": False, "telemetry_verified": False, "project_name": p_dir.name, "character_name": char_name, "trigger_token": trigger, "total_dataset_frames": dataset_info["total_count"], "captioned_frames": dataset_info["captioned_count"], "error": truth.get("reason", "No verified telemetry.")}
-        verified_metrics = truth["data"]
-        history = verified_metrics.get("loss_history") or []
-        initial, final = verified_metrics.get("initial_loss"), verified_metrics.get("final_loss")
-        reduction = round((1 - final / max(initial, 0.001)) * 100, 1) if initial is not None and final is not None else None
-        return {"success": True, "metrics_verified": True, "telemetry_verified": True, "project_name": p_dir.name, "character_name": char_name, "trigger_token": trigger, "total_dataset_frames": dataset_info["total_count"], "captioned_frames": dataset_info["captioned_count"], "model_filename": selected.name, "base_model": verified_metrics["base_model"], "initial_loss": initial, "final_loss": final, "loss_reduction_percent": reduction, "convergence_status": "CONVERGED" if reduction is not None and reduction >= 50 else "INSUFFICIENT_EVIDENCE", "total_steps": verified_metrics.get("total_steps"), "loss_history": history, "training_engine": verified_metrics["training_engine"], "artifact_verified": True}
+            return {"success": False, "metrics_verified": False, "telemetry_verified": False, **base, "error": truth.get("reason", "No telemetry.")}
+        data = truth["data"]
+        history = data.get("loss_history") or []
+        initial, final = data.get("initial_loss"), data.get("final_loss")
+        reduction = round((1 - final / max(initial, 1e-6)) * 100, 1) if (initial is not None and final is not None) else None
+        return {"success": True, "metrics_verified": truth.get("provenance") == "verified", "telemetry_verified": bool(history), **base,
+                "model_filename": selected.name, "base_model": data.get("clean_base_model"), "initial_loss": initial, "final_loss": final,
+                "loss_reduction_percent": reduction, "epochs": data.get("epochs"), "total_steps": data.get("total_steps"), "loss_history": history[-400:],
+                "training_engine": data.get("training_engine"), "provenance": truth.get("provenance"), "artifact_verified": True,
+                "convergence_status": "CONVERGED" if reduction is not None and reduction >= 20 else ("TRAINED" if history else "NO_TELEMETRY")}
+
+    # ------------------------------------------------------------------ prompts
+    @staticmethod
+    def _caption_keywords(project_dir: str, limit: int = 8) -> List[str]:
+        from app.services.dataset_service import DatasetService
+
+        meta = DatasetService.load_project_meta(project_dir) or {}
+        trigger = (meta.get("trigger_token") or "").lower()
+        stop = {"the", "a", "an", "and", "with", "of", "in", "on", "is", "are", "to", "at", "his", "her", "its", "their", "this", "that", "from", "as", "by", "for", "it", "there", "into", "over", "very"}
+        counts: Dict[str, int] = {}
+        for txt in list((Path(project_dir) / "Keyframes_Out").glob("*.txt"))[:80]:
+            try:
+                words = re.findall(r"[a-zA-Z][a-zA-Z\-]{3,}", txt.read_text(encoding="utf-8", errors="replace").lower())
+            except Exception:
+                continue
+            for w in set(words):
+                if w in stop or w == trigger or w in trigger:
+                    continue
+                counts[w] = counts.get(w, 0) + 1
+        return [w for w, _ in sorted(counts.items(), key=lambda kv: -kv[1])[:limit]]
 
     @classmethod
-    def generate_suggested_prompts(cls, project_dir: str) -> Dict[str, Any]:
-        """
-        Generates 6 distinct categorized test prompts with trigger token, character
-        descriptors, and aesthetic styling tailored for testing LoRA activation.
-        """
+    def generate_suggested_prompts(cls, project_dir: str, use_llm: bool = False) -> Dict[str, Any]:
         from app.services.dataset_service import DatasetService
-        meta = DatasetService.load_project_meta(project_dir) or {}
-        char_name = meta.get("character_name", "BendyBot")
-        trigger = meta.get("trigger_token", "BendyBot")
-        style = meta.get("style_description", "vintage 1930s rubber hose cel animation, monochrome ink lines")
 
-        # Collect any dataset caption keywords from Keyframes_Out
-        p_dir = Path(project_dir)
-        keyframes_dir = p_dir / "Keyframes_Out"
-        caption_snippets = []
-        for txt in list(keyframes_dir.glob("*.txt"))[:8]:
-            try:
-                content = txt.read_text(encoding="utf-8").strip()
-                if content:
-                    caption_snippets.append(content)
-            except Exception:
-                pass
+        meta = DatasetService.load_project_meta(project_dir) or {}
+        name = meta.get("character_name", "the subject")
+        trigger = meta.get("trigger_token", "subject")
+        style = (meta.get("style_token") or "").strip()
+        subject_type = meta.get("subject_type", "character")
+        keywords = cls._caption_keywords(project_dir)
+        kw = ", ".join(keywords[:4])
+        style_part = f", {style}" if style else ""
+        neg_common = "blurry, low quality, deformed, distorted, watermark, text, extra limbs, bad anatomy, jpeg artifacts"
 
         prompts = [
-            {
-                "id": "identity",
-                "category": "Character Identity & Trigger Word",
-                "badge": "🎯 Identity Test",
-                "description": "Tests pure character fidelity and facial expression without background clutter.",
-                "positive": f"{trigger}, close-up portrait of {char_name}, vintage 1930s rubberhose animation, expressive pie eyes, joyful smile, clean ink line art, monochrome celluloid frame, fleischer animation aesthetic",
-                "negative": "photorealistic, 3D CGI render, colored, saturated, modern anime, blurry, distorted eyes, extra limbs, watermark",
-                "recommended_lora_scale": 0.85,
-                "cfg": 5.0,
-                "steps": 30
-            },
-            {
-                "id": "action",
-                "category": "Dynamic Action & Movement",
-                "badge": "⚡ Action Pose",
-                "description": "Tests limbs, articulation, and rubberhose elasticity in dynamic motion.",
-                "positive": f"{trigger}, full body of {char_name} energetically steering a large wooden ship steering wheel, steam whistle blasting in background, bouncing knees, rubberhose limbs, 1930s black and white animated cartoon, film grain texture",
-                "negative": "rigid poses, realistic human anatomy, 3d render, modern digital art, extra arms, color, noise",
-                "recommended_lora_scale": 0.85,
-                "cfg": 5.5,
-                "steps": 32
-            },
-            {
-                "id": "turnaround",
-                "category": "Orthographic Angles & Turnaround",
-                "badge": "📐 3/4 Perspective",
-                "description": "Tests how well the LoRA captures 3/4 perspective and profile angles.",
-                "positive": f"{trigger}, three-quarter view of {char_name} walking proudly with hands on hips, vintage cel animation model sheet, solid black and white ink wash, white studio background, crisp outline drawing",
-                "negative": "messy sketch, bad lineart, color gradient, shading, 3D render, low contrast",
-                "recommended_lora_scale": 0.90,
-                "cfg": 5.0,
-                "steps": 28
-            },
-            {
-                "id": "environment",
-                "category": "Vintage Ink-and-Paint Scene",
-                "badge": "🎬 Environment Integration",
-                "description": "Tests character integration with classic 1930s cartoon environment elements.",
-                "positive": f"{trigger}, {char_name} dancing on the wooden deck of a vintage steamboat cruising down a whimsical cartoon river, animated clouds with friendly faces in the sky, 1930s celluloid film reel, authentic sepia monochrome",
-                "negative": "modern city, hyper-realistic, 3d cgi, color saturation, blurry, oversmoothed",
-                "recommended_lora_scale": 0.80,
-                "cfg": 5.0,
-                "steps": 30
-            },
-            {
-                "id": "video_cue",
-                "category": "Wan2.1 / LTX Video DiT Motion Cue",
-                "badge": "📽️ Video Prompt",
-                "description": "Optimized for Wan2.1 and LTX-Video motion models with camera and movement tags.",
-                "positive": f"1930s black and white vintage cartoon reel, {trigger} character happily tapping foot and whistling a cheerful tune, rubberhose bouncing animation loop, camera slowly pushing in, celluloid dust scratches and projector jitter, 24fps motion",
-                "negative": "static frame, modern video, colorized, 3d cgi, camera shake, blurry artifacts",
-                "recommended_lora_scale": 0.85,
-                "cfg": 4.5,
-                "steps": 35
-            },
-            {
-                "id": "comfyui_recipe",
-                "category": "ComfyUI Production Recipe",
-                "badge": "⚙️ ComfyUI Preset",
-                "description": "Exact dual-prompt formula formatted for ComfyUI KSampler nodes.",
-                "positive": f"masterpiece, {trigger}, {char_name}, vintage 1930s animation style, rubberhose limbs, high contrast ink wash, cel animation frame, clean linework",
-                "negative": "photorealistic, 3D CGI, modern anime, colored, saturated, noisy, blurry, distorted anatomy, extra fingers, watermark",
-                "recommended_lora_scale": 0.85,
-                "cfg": 5.0,
-                "steps": 30
-            }
+            {"id": "identity", "category": "Identity / trigger check", "badge": "🎯 Identity", "description": "Minimal prompt: does the trigger alone reproduce the subject?",
+             "positive": f"{trigger}{style_part}, close-up, sharp focus, detailed", "negative": neg_common, "recommended_lora_scale": 0.85, "cfg": 6.0, "steps": 28},
+            {"id": "context", "category": "New context", "badge": "🌍 Context", "description": "Puts the subject somewhere that is not in the dataset to test generalisation.",
+             "positive": f"{trigger}{style_part}, in a bright city street at dawn, wide shot, natural light", "negative": neg_common, "recommended_lora_scale": 0.85, "cfg": 6.0, "steps": 28},
+            {"id": "action", "category": "Pose / action", "badge": "⚡ Action", "description": "A pose that is unlikely to be in the training frames.",
+             "positive": f"{trigger}{style_part}, full body, dynamic action pose, mid-motion, dramatic lighting", "negative": neg_common + ", static, stiff", "recommended_lora_scale": 0.9, "cfg": 6.5, "steps": 30},
+            {"id": "angle", "category": "Angle / turnaround", "badge": "📐 Angle", "description": "Three-quarter and profile views test 3D consistency.",
+             "positive": f"{trigger}{style_part}, three-quarter view, looking to the side, neutral background, studio lighting", "negative": neg_common, "recommended_lora_scale": 0.9, "cfg": 6.0, "steps": 28},
+            {"id": "dataset_echo", "category": "Dataset echo", "badge": "🧬 Dataset words", "description": "Uses the most frequent words from your captions; should look very close to the training data.",
+             "positive": f"{trigger}{style_part}{', ' + kw if kw else ''}", "negative": neg_common, "recommended_lora_scale": 1.0, "cfg": 5.5, "steps": 28},
+            {"id": "style_transfer", "category": "Style stress test", "badge": "🎨 Style", "description": "Asks for a different medium to see how strongly the LoRA locks the look.",
+             "positive": f"{trigger}, as a detailed pencil sketch on paper, cross-hatching", "negative": neg_common, "recommended_lora_scale": 0.7, "cfg": 6.0, "steps": 28},
         ]
 
-        return {
-            "success": True,
-            "character_name": char_name,
-            "trigger_token": trigger,
-            "style_description": style,
-            "prompts": prompts
-        }
+        if use_llm:
+            try:
+                from app.services.vision_service import VisionService
+                import ollama
+                from app.core.config import settings
 
-    _sdxl_pipe = None
-    _cached_ckpt_path = None
+                model = VisionService.get_best_llm_model()
+                if model:
+                    client = ollama.Client(host=settings.OLLAMA_HOST, timeout=45)
+                    ask = (f"Write 3 diverse, concrete image-generation test prompts for a LoRA of a {subject_type} named '{name}'. Always refer to it as '{trigger}'. "
+                           f"Style context: '{style or 'none'}'. Dataset keywords: {', '.join(keywords) or 'none'}. Return JSON list of objects with keys 'title' and 'prompt'. JSON only.")
+                    res = client.generate(model=model, prompt=ask, stream=False, options={"temperature": 0.7})
+                    raw = getattr(res, "response", None) or res.get("response", "")
+                    m = re.search(r"\[.*\]", raw, re.S)
+                    if m:
+                        for i, item in enumerate(json.loads(m.group(0))[:3]):
+                            prompts.append({"id": f"llm_{i}", "category": f"LLM idea: {item.get('title', 'variation')}", "badge": "🤖 LLM", "description": f"Generated by {model}.",
+                                            "positive": str(item.get("prompt", "")), "negative": neg_common, "recommended_lora_scale": 0.85, "cfg": 6.0, "steps": 28})
+            except Exception as exc:
+                logger.info("LLM prompt suggestions skipped: %s", exc)
 
+        return {"success": True, "character_name": name, "trigger_token": trigger, "style_description": style, "caption_keywords": keywords, "prompts": prompts}
+
+    # ------------------------------------------------------------------ inference
     @classmethod
-    def get_available_base_checkpoints(cls) -> List[Dict[str, Any]]:
-        """
-        Scans all configured model folders across drives for genuine SDXL and diffusion checkpoints.
-        """
-        from app.services.settings_service import SettingsService
-        all_roots = SettingsService.get_all_model_directories()
-        search_dirs = []
-        for r in all_roots:
-            search_dirs.append(r / "checkpoints")
-            search_dirs.append(r)
-        
-        # Also include standard fallback paths
-        search_dirs.extend([
-            Path("D:/ComfyUI/ComfyUI/models/checkpoints"),
-            Path("D:/ComfyUI/models/checkpoints")
-        ])
+    def get_available_base_checkpoints(cls, family: Optional[str] = None) -> List[Dict[str, Any]]:
+        fams = [family] if family else None
         results = []
-        seen = set()
-
-        for d in search_dirs:
-            if d.exists():
-                for f in sorted(d.glob("*.safetensors")):
-                    if f.name in seen:
-                        continue
-                    seen.add(f.name)
-                    size_gb = round(f.stat().st_size / (1024**3), 2)
-                    name_l = f.name.lower()
-                    
-                    is_sdxl = "xl" in name_l or "sdxl" in name_l or size_gb > 6.0
-                    is_rec = "sd_xl_base_1.0" in name_l or "juggernautxl" in name_l
-
-                    category = "SDXL Base" if is_rec else ("Pony / Anime" if "pony" in name_l or "autism" in name_l else "Diffusion Checkpoint")
-
-                    results.append({
-                        "name": f.name,
-                        "path": str(f.resolve()),
-                        "size_gb": size_gb,
-                        "is_sdxl": is_sdxl,
-                        "is_recommended": is_rec,
-                        "category": category
-                    })
+        for c in ModelRegistry.find_checkpoints(families=fams):
+            results.append({**c, "is_sdxl": c["family"] == "sdxl", "renderable": c["family"] in INFERENCE_FAMILIES,
+                            "is_recommended": any(h in c["name"].lower() for h in ("sd_xl_base", "v1-5-pruned")),
+                            "category": c.get("family_label", "Checkpoint")})
         return results
 
     @classmethod
-    def get_real_diffusion_pipe(cls, ckpt_path: Optional[str] = None, *args, **kwargs):
-        """
-        Loads the genuine SDXL Diffusion Pipeline on CUDA from local model checkpoint.
-        Defaults to official sd_xl_base_1.0_0.9vae.safetensors.
-        Caches in GPU memory for fast 2-3s real latent diffusion inference.
-        """
-        default_ckpt = "D:/ComfyUI/ComfyUI/models/checkpoints/sd_xl_base_1.0_0.9vae.safetensors"
-        target_ckpt = ckpt_path if (ckpt_path and os.path.exists(ckpt_path)) else default_ckpt
+    def unload_pipeline(cls) -> None:
+        if cls._pipe is not None:
+            try:
+                del cls._pipe
+            except Exception:
+                pass
+            cls._pipe = None
+            cls._pipe_key = None
+            cls._cached_ckpt_path = None
+            try:
+                import torch
 
-        if not os.path.exists(target_ckpt):
-            # Fallback to any detected SDXL safetensors
-            available = cls.get_available_base_checkpoints()
-            if available:
-                target_ckpt = available[0]["path"]
-
-        # Check if already loaded with matching checkpoint
-        if cls._sdxl_pipe is not None and cls._cached_ckpt_path == target_ckpt:
-            return cls._sdxl_pipe
-
-        import torch
-        if not torch.cuda.is_available() or not os.path.exists(target_ckpt):
-            return None
-
-        try:
-            from diffusers import StableDiffusionXLPipeline
-            # Free previous model from VRAM if switching checkpoints
-            if cls._sdxl_pipe is not None:
-                del cls._sdxl_pipe
-                torch.cuda.empty_cache()
-
-            logger.info(f"Loading Real SDXL Pipeline on CUDA from: {target_ckpt}...")
-            pipe = StableDiffusionXLPipeline.from_single_file(
-                target_ckpt,
-                torch_dtype=torch.float16,
-                use_safetensors=True
-            ).to("cuda")
-            pipe.set_progress_bar_config(disable=True)
-            cls._sdxl_pipe = pipe
-            cls._cached_ckpt_path = target_ckpt
-            logger.info(f"SDXL Pipeline ready on CUDA ({Path(target_ckpt).name}).")
-            return cls._sdxl_pipe
-        except Exception as e:
-            logger.error(f"Failed to load SDXL pipeline from {target_ckpt}: {e}", exc_info=True)
-            return None
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            except Exception:
+                pass
 
     @classmethod
-    def render_test_sample(
-        cls,
-        project_dir: str,
-        prompt: str,
-        negative_prompt: str = "",
-        lora_scale: float = 0.85,
-        seed: int = 42,
-        steps: int = 20,
-        model_filename: Optional[str] = None,
-        base_checkpoint: Optional[str] = None,
-        aspect_ratio: str = "1:1",
-        framing_mode: str = "pad"
-    ) -> Dict[str, Any]:
-        """
-        Interactive Cel Generation Test Bench:
-        - When lora_scale <= 0.001: unloads all LoRAs and generates a 100% pure SDXL base model image.
-        - When lora_scale > 0.001: loads genuine LoRA weights and blends with exact adapter scale.
-        - Rejects legacy stub files (<1MB) with transparent error message instead of failing or faking.
-        - Zero brown noise or synthetic edge distortion.
-        """
+    def get_real_diffusion_pipe(cls, ckpt_path: Optional[str] = None, family_hint: Optional[str] = None, *args, **kwargs):
+        """Load (and cache) a diffusers pipeline for the chosen base checkpoint."""
+        target = ckpt_path if (ckpt_path and os.path.exists(ckpt_path)) else None
+        if not target:
+            fams = [family_hint] if family_hint in INFERENCE_FAMILIES else list(INFERENCE_FAMILIES)
+            avail = cls.get_available_base_checkpoints()
+            avail = [a for a in avail if a["family"] in fams] or [a for a in avail if a["renderable"]]
+            if not avail:
+                raise RuntimeError("No SD1.5 / SD2 / SDXL base checkpoint was found in your model folders. Add one in Settings → model folders.")
+            target = avail[0]["path"]
+        info = ModelRegistry.classify_checkpoint(Path(target)) if Path(target).is_file() else {"family": family_hint or "sdxl"}
+        family = info.get("family", "unknown")
+        if family not in INFERENCE_FAMILIES:
+            raise RuntimeError(f"'{Path(target).name}' is a {info.get('family_label', family)} model. The built-in test bench renders SD1.5/SD2/SDXL only; use 'Deploy to ComfyUI' for this architecture.")
+        key = f"{target}|{family}"
+        if cls._pipe is not None and cls._pipe_key == key:
+            return cls._pipe
+
+        import torch
+        from diffusers import StableDiffusionPipeline, StableDiffusionXLPipeline
+
+        cls.unload_pipeline()
+        if torch.cuda.is_available():
+            device, dtype = "cuda", torch.float16
+        elif getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
+            device, dtype = "mps", torch.float16
+        else:
+            device, dtype = "cpu", torch.float32
+        PipeCls = StableDiffusionXLPipeline if family == "sdxl" else StableDiffusionPipeline
+        logger.info("Loading %s pipeline from %s on %s", family, target, device)
+        t0 = time.time()
+        if Path(target).is_dir():
+            pipe = PipeCls.from_pretrained(target, torch_dtype=dtype)
+        else:
+            extra = {} if family == "sdxl" else {"safety_checker": None, "requires_safety_checker": False}
+            pipe = PipeCls.from_single_file(target, torch_dtype=dtype, **extra)
+        vram = torch.cuda.get_device_properties(0).total_memory / 1024 ** 3 if device == "cuda" else 0
+        if device == "cuda" and vram < 10:
+            pipe.enable_model_cpu_offload()
+        else:
+            pipe.to(device)
+        # SDXL's fp16 VAE is upcast automatically by the pipeline (force_upcast); do not cast it here.
+        pipe.set_progress_bar_config(disable=True)
+        cls._pipe, cls._pipe_key, cls._pipe_family, cls._cached_ckpt_path = pipe, key, family, target
+        logger.info("Pipeline ready in %.1fs", time.time() - t0)
+        return pipe
+
+    @classmethod
+    def _resolve_lora(cls, project_dir: str, model_filename: Optional[str]) -> Optional[Path]:
+        if not model_filename:
+            return None
+        out_dir = cls.get_output_dir(project_dir)
+        cand = out_dir / model_filename
+        if not cand.exists():
+            cand = Path(model_filename)
+        if not cand.exists():
+            raise FileNotFoundError(f"Selected LoRA file '{model_filename}' was not found.")
+        return cand
+
+    @classmethod
+    def _generate(cls, pipe, family: str, prompt: str, negative: str, width: int, height: int, steps: int, cfg: float, seed: int, lora: Optional[Path], scale: float):
+        import torch
+
+        device = "cuda" if torch.cuda.is_available() else ("mps" if getattr(torch.backends, "mps", None) and torch.backends.mps.is_available() else "cpu")
+        gen = torch.Generator(device="cpu").manual_seed(int(seed))
+        try:
+            pipe.unload_lora_weights()
+        except Exception:
+            pass
+        applied = False
+        if lora is not None and scale > 0.001:
+            pipe.load_lora_weights(str(lora.resolve()), adapter_name="active_lora")
+            try:
+                pipe.set_adapters(["active_lora"], adapter_weights=[float(scale)])
+            except Exception:
+                pass
+            applied = True
+        kwargs = dict(prompt=prompt, negative_prompt=negative or None, width=width, height=height, num_inference_steps=int(steps), guidance_scale=float(cfg), generator=gen)
+        if applied:
+            kwargs["cross_attention_kwargs"] = {"scale": float(scale)}
+        with torch.inference_mode():
+            image = pipe(**kwargs).images[0]
+        if applied:
+            try:
+                pipe.unload_lora_weights()
+            except Exception:
+                pass
+        return image, applied
+
+    @staticmethod
+    def _image_to_b64(image) -> str:
         import base64
         from io import BytesIO
-        from PIL import Image, ImageDraw
+
+        buf = BytesIO()
+        image.save(buf, format="PNG")
+        return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("utf-8")
+
+    @staticmethod
+    def _image_diff(a, b) -> Dict[str, Any]:
+        """Simple, honest similarity numbers between two renders (0 = identical)."""
         import numpy as np
+
+        x = np.asarray(a.convert("RGB"), dtype=np.float32)
+        y = np.asarray(b.convert("RGB").resize(a.size), dtype=np.float32)
+        mad = float(np.abs(x - y).mean() / 255.0)
+        ha = np.histogram(x.mean(axis=2), bins=32, range=(0, 255))[0].astype(np.float32)
+        hb = np.histogram(y.mean(axis=2), bins=32, range=(0, 255))[0].astype(np.float32)
+        ha /= max(1.0, ha.sum())
+        hb /= max(1.0, hb.sum())
+        hist = float(np.abs(ha - hb).sum() / 2.0)
+        return {"mean_abs_pixel_diff": round(mad, 4), "pixel_diff_percent": round(mad * 100, 1), "histogram_distance": round(hist, 4),
+                "verdict": "LoRA changes the image strongly" if mad > 0.18 else ("LoRA changes the image moderately" if mad > 0.07 else "LoRA barely changes the image (weak or under-trained)")}
+
+    @classmethod
+    def render_test_sample(cls, project_dir: str, prompt: str, negative_prompt: str = "", lora_scale: float = 0.85, seed: int = 42, steps: int = 25,
+                           model_filename: Optional[str] = None, base_checkpoint: Optional[str] = None, aspect_ratio: str = "1:1", framing_mode: str = "pad",
+                           cfg: float = 6.0, resolution: Optional[int] = None) -> Dict[str, Any]:
         from app.services.dataset_service import DatasetService
 
         p_dir = Path(project_dir)
-        test_renders_dir = p_dir / "Training" / "test_renders"
-        test_renders_dir.mkdir(parents=True, exist_ok=True)
-        out_dir = p_dir / "Training" / "output"
+        renders_dir = p_dir / "Training" / "test_renders"
+        renders_dir.mkdir(parents=True, exist_ok=True)
+        meta = DatasetService.load_project_meta(project_dir) or {}
+        trigger = meta.get("trigger_token", "subject")
 
-        lora_candidate = None
+        lora = None
+        lora_truth = None
         if lora_scale > 0.001:
             if not model_filename:
                 raise ValueError("Select a verified LoRA artifact before rendering with non-zero LoRA scale.")
-            lora_candidate = out_dir / model_filename
-            if not lora_candidate.exists(): lora_candidate = Path(model_filename)
-            if not lora_candidate.exists(): raise FileNotFoundError(f"Selected LoRA file '{model_filename}' was not found.")
-            artifact = cls._artifact_truth(lora_candidate)
-            if not artifact["verified"]: raise ValueError(f"Selected LoRA is unverified: {artifact.get('reason', 'missing provenance')}")
+            lora = cls._resolve_lora(project_dir, model_filename)
+            lora_truth = cls._artifact_truth(lora)
+            if not lora_truth["verified"]:
+                raise ValueError(f"Selected LoRA is not usable: {lora_truth.get('reason')}")
+            if not lora_truth.get("renderable"):
+                raise ValueError(f"'{lora.name}' targets {lora_truth['data'].get('clean_base_model')}, which the built-in test bench cannot run. Use 'Deploy to ComfyUI'.")
+        family_hint = lora_truth.get("family") if lora_truth else None
+        if lora_truth and base_checkpoint:
+            ck_fam = ModelRegistry.classify_checkpoint(Path(base_checkpoint)).get("family") if Path(base_checkpoint).is_file() else None
+            if ck_fam and ck_fam != lora_truth.get("family"):
+                raise ValueError(f"LoRA family '{lora_truth.get('family')}' does not match base checkpoint family '{ck_fam}'. Pick a matching base checkpoint.")
 
-        meta = cls.get_training_analytics(project_dir)
-        trigger = meta.get("trigger_token", "BendyBot")
-
-        t_start = time.time()
-
-        # Aspect ratio to resolution mapping (multiples of 64)
-        aspect_map = {
-            "1:1": (1024, 1024),
-            "16:9": (1344, 768),
-            "9:16": (768, 1344),
-            "2:3": (832, 1216),
-            "3:2": (1216, 832),
-            "4:3": (1152, 896),
-            "3:4": (896, 1152)
-        }
-        W, H = aspect_map.get(aspect_ratio, (1024, 1024))
-
-        rendered_img = None
-        engine_used = "SDXL Latent Diffusion"
-        lora_applied = False
-        lora_size_mb = 0.0
-        is_genuine_lora = False
-        active_ckpt_name = "SDXL Base 1.0"
-
-        # 1. Attempt Genuine Diffusion Inference via PyTorch CUDA
-        try:
-            pipe = cls.get_real_diffusion_pipe(base_checkpoint) if base_checkpoint else cls.get_real_diffusion_pipe()
-        except TypeError:
-            pipe = cls.get_real_diffusion_pipe()
+        t0 = time.time()
+        pipe = cls.get_real_diffusion_pipe(base_checkpoint, family_hint=family_hint)
         if pipe is None:
-            raise RuntimeError("Real SDXL inference is unavailable: CUDA pipeline or compatible checkpoint could not be loaded.")
-        if pipe is not None:
-            active_ckpt_name = Path(cls._cached_ckpt_path).name if cls._cached_ckpt_path else "SDXL Base 1.0"
-            try:
-                import torch
-                generator = torch.Generator(device="cuda").manual_seed(seed)
-
-                # Reset previous LoRA adapters to guarantee clean baseline
-                try:
-                    pipe.unload_lora_weights()
-                except Exception:
-                    pass
-
-                # If lora_scale <= 0.001, user specifically requested 100% pure base model output
-                if lora_scale <= 0.001 or not model_filename:
-                    lora_applied = False
-                    lora_status_note = f"Pure Base Model [{active_ckpt_name}] (0.00 LoRA Weight)"
-                    logger.info("Test Bench: Running 100% pure base model inference.")
-                else:
-                    file_size = lora_candidate.stat().st_size
-                    lora_size_mb = round(file_size / (1024 * 1024), 2)
-
-                    is_genuine_lora = True
-                    pipe.load_lora_weights(str(lora_candidate.resolve()), adapter_name="active_lora")
-                    try:
-                        pipe.set_adapters(["active_lora"], adapter_weights=[float(lora_scale)])
-                    except Exception:
-                        pass
-                    lora_applied = True
-                    lora_status_note = f"LoRA Active: {lora_candidate.name} ({lora_size_mb} MB, Scale: {lora_scale:.2f})"
-                    logger.info(f"Test Bench: Loaded LoRA {lora_candidate.name} with scale {lora_scale}.")
-
-                # Real SDXL Diffusion Denoising
-                neg = negative_prompt or "photorealistic, 3d render, modern anime, blurry, extra limbs, ugly, bad anatomy"
-                cross_kwargs = {"scale": float(lora_scale)} if (lora_applied and lora_scale > 0.001) else None
-
-                res = pipe(
-                    prompt=prompt,
-                    negative_prompt=neg,
-                    width=W,
-                    height=H,
-                    num_inference_steps=min(40, max(8, steps)),
-                    guidance_scale=5.0,
-                    cross_attention_kwargs=cross_kwargs,
-                    generator=generator
-                )
-                rendered_img = res.images[0]
-                engine_used = f"Real SDXL Latent Diffusion (CUDA: {active_ckpt_name})"
-            except Exception as diff_err:
-                logger.error(f"Diffusion generation error: {diff_err}", exc_info=True)
-                raise RuntimeError(f"SDXL Diffusion Inference failed: {diff_err}")
-
-        # Save output image
-        timestamp_str = time.strftime("%Y%m%d_%H%M%S")
-        weight_tag = f"w{int(lora_scale * 100):03d}"
-        out_filename = f"test_{trigger}_{timestamp_str}_{weight_tag}_s{seed}.png"
-        out_file_path = test_renders_dir / out_filename
-        rendered_img.save(out_file_path, "PNG")
-
-        # Encode to Base64 for instant UI display
-        buffered = BytesIO()
-        rendered_img.save(buffered, format="PNG")
-        img_b64 = base64.b64encode(buffered.getvalue()).decode("utf-8")
-        elapsed_sec = round(time.time() - t_start, 2)
-
+            raise RuntimeError("Inference pipeline could not be loaded.")
+        family = cls._pipe_family or "sdxl"
+        base_res = int(resolution or (1024 if family == "sdxl" else (768 if family == "sd2" else 512)))
+        W, H = DatasetService.get_aspect_ratio_resolution(aspect_ratio, base_res)
+        neg = negative_prompt or "blurry, low quality, deformed, watermark, text"
+        image, applied = cls._generate(pipe, family, prompt, neg, W, H, min(60, max(4, steps)), cfg, seed, lora, lora_scale)
+        ckpt_name = Path(cls._cached_ckpt_path).name if cls._cached_ckpt_path else "base"
+        fname = f"test_{DatasetService.clean_token(trigger)}_{time.strftime('%Y%m%d_%H%M%S')}_w{int(lora_scale * 100):03d}_s{seed}.png"
+        out_path = renders_dir / fname
+        image.save(out_path, "PNG")
         return {
-            "success": True,
-            "filename": out_filename,
-            "filepath": str(out_file_path.resolve()),
-            "render_time_seconds": elapsed_sec,
-            "image_base64": f"data:image/png;base64,{img_b64}",
-            "prompt": prompt,
-            "lora_scale": lora_scale,
-            "seed": seed,
-            "steps": steps,
-            "aspect_ratio": aspect_ratio,
-            "resolution": f"{W}x{H}",
-            "base_checkpoint": active_ckpt_name,
-            "inference_engine": engine_used,
-            "lora_applied": lora_applied,
-            "lora_size_mb": lora_size_mb,
-            "is_genuine_lora": is_genuine_lora,
-            "lora_status": lora_status_note,
-            "render_verified": True,
-            "real_inference": True,
+            "success": True, "filename": fname, "filepath": str(out_path.resolve()), "render_time_seconds": round(time.time() - t0, 2), "image_base64": cls._image_to_b64(image),
+            "prompt": prompt, "negative_prompt": neg, "lora_scale": lora_scale, "seed": seed, "steps": steps, "cfg": cfg, "aspect_ratio": aspect_ratio, "resolution": f"{W}x{H}",
+            "base_checkpoint": ckpt_name, "base_checkpoint_path": cls._cached_ckpt_path, "family": family, "inference_engine": f"diffusers {family} pipeline",
+            "lora_applied": applied, "lora_file": lora.name if lora else None, "lora_size_mb": round(lora.stat().st_size / 1024 ** 2, 2) if lora else 0.0,
+            "is_genuine_lora": bool(lora_truth and lora_truth["verified"]), "lora_status": (f"LoRA {lora.name} @ {lora_scale:.2f}" if applied else f"Pure base model [{ckpt_name}]"),
+            "render_verified": True, "real_inference": True,
         }
 
+    @classmethod
+    def compare_lora(cls, project_dir: str, prompt: str, negative_prompt: str = "", scales: Optional[List[float]] = None, seed: int = 42, steps: int = 25,
+                     model_filename: Optional[str] = None, base_checkpoint: Optional[str] = None, aspect_ratio: str = "1:1", cfg: float = 6.0) -> Dict[str, Any]:
+        """Render the same seed/prompt at several LoRA strengths (0 = base model) and measure the differences."""
+        scales = [float(s) for s in (scales or [0.0, 0.5, 0.85, 1.0])]
+        if 0.0 not in scales:
+            scales = [0.0] + scales
+        renders = []
+        base_img = None
+        from PIL import Image
+
+        for s in sorted(set(scales)):
+            r = cls.render_test_sample(project_dir, prompt, negative_prompt, s, seed, steps, model_filename, base_checkpoint, aspect_ratio, cfg=cfg)
+            img = Image.open(r["filepath"])
+            if s == 0.0:
+                base_img = img
+                r["diff_vs_base"] = None
+            else:
+                r["diff_vs_base"] = cls._image_diff(base_img, img) if base_img is not None else None
+            renders.append(r)
+        strongest = max((r for r in renders if r.get("diff_vs_base")), key=lambda r: r["diff_vs_base"]["mean_abs_pixel_diff"], default=None)
+        return {"success": True, "prompt": prompt, "seed": seed, "steps": steps, "model_filename": model_filename, "renders": renders,
+                "summary": (strongest["diff_vs_base"]["verdict"] if strongest else "No LoRA renders"), "real_inference": True}
+
+    # ------------------------------------------------------------------ ComfyUI
+    @classmethod
+    def build_comfyui_workflow(cls, project_dir: str, lora_name: str, family: str, base_ckpt_name: str, components: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+        from app.services.dataset_service import DatasetService
+
+        meta = DatasetService.load_project_meta(project_dir) or {}
+        trigger = meta.get("trigger_token", "subject")
+        style = (meta.get("style_token") or "").strip()
+        pos = f"{trigger}{', ' + style if style else ''}, detailed, sharp focus"
+        neg = "blurry, low quality, deformed, watermark, text"
+        res = 1024 if family in ("sdxl", "flux", "sd3") else (768 if family == "sd2" else 512)
+        if family == "flux":
+            comps = components or {}
+            return {
+                "1": {"inputs": {"unet_name": base_ckpt_name, "weight_dtype": "default"}, "class_type": "UNETLoader"},
+                "2": {"inputs": {"clip_name1": comps.get("t5xxl", "t5xxl_fp16.safetensors"), "clip_name2": comps.get("clip_l", "clip_l.safetensors"), "type": "flux"}, "class_type": "DualCLIPLoader"},
+                "3": {"inputs": {"vae_name": comps.get("ae", "ae.safetensors")}, "class_type": "VAELoader"},
+                "4": {"inputs": {"lora_name": lora_name, "strength_model": 0.9, "model": ["1", 0]}, "class_type": "LoraLoaderModelOnly"},
+                "5": {"inputs": {"text": pos, "clip": ["2", 0]}, "class_type": "CLIPTextEncode"},
+                "6": {"inputs": {"guidance": 3.5, "conditioning": ["5", 0]}, "class_type": "FluxGuidance"},
+                "7": {"inputs": {"width": res, "height": res, "batch_size": 1}, "class_type": "EmptySD3LatentImage"},
+                "8": {"inputs": {"seed": 42, "steps": 20, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0, "model": ["4", 0], "positive": ["6", 0], "negative": ["6", 0], "latent_image": ["7", 0]}, "class_type": "KSampler"},
+                "9": {"inputs": {"samples": ["8", 0], "vae": ["3", 0]}, "class_type": "VAEDecode"},
+                "10": {"inputs": {"filename_prefix": f"LoRA_{trigger}", "images": ["9", 0]}, "class_type": "SaveImage"},
+            }
+        return {
+            "1": {"inputs": {"ckpt_name": base_ckpt_name}, "class_type": "CheckpointLoaderSimple"},
+            "2": {"inputs": {"lora_name": lora_name, "strength_model": 0.85, "strength_clip": 0.85, "model": ["1", 0], "clip": ["1", 1]}, "class_type": "LoraLoader"},
+            "3": {"inputs": {"text": pos, "clip": ["2", 1]}, "class_type": "CLIPTextEncode"},
+            "4": {"inputs": {"text": neg, "clip": ["2", 1]}, "class_type": "CLIPTextEncode"},
+            "5": {"inputs": {"seed": 42, "steps": 28, "cfg": 6.0, "sampler_name": "dpmpp_2m", "scheduler": "karras", "denoise": 1.0, "model": ["2", 0], "positive": ["3", 0], "negative": ["4", 0], "latent_image": ["6", 0]}, "class_type": "KSampler"},
+            "6": {"inputs": {"width": res, "height": res, "batch_size": 1}, "class_type": "EmptyLatentImage"},
+            "7": {"inputs": {"samples": ["5", 0], "vae": ["1", 2]}, "class_type": "VAEDecode"},
+            "8": {"inputs": {"filename_prefix": f"LoRA_{trigger}", "images": ["7", 0]}, "class_type": "SaveImage"},
+        }
 
     @classmethod
     def deploy_to_comfyui(cls, project_dir: str, model_filename: Optional[str] = None) -> Dict[str, Any]:
-        """
-        Deploys the trained LoRA safetensors file directly to D:/ComfyUI/ComfyUI/models/loras/
-        and generates a 1-click test workflow JSON.
-        """
+        from app.services.settings_service import SettingsService
+
         out_dir = cls.get_output_dir(project_dir)
-        p_dir = Path(project_dir)
-        comfy_lora_dir = Path("D:/ComfyUI/ComfyUI/models/loras")
-
-        if not comfy_lora_dir.exists():
-            return {
-                "success": False,
-                "error": f"ComfyUI loras directory not found at {comfy_lora_dir}."
-            }
-
-        # Select model file
+        comfy_lora_dir = SettingsService.get_comfyui_lora_dir()
+        if not comfy_lora_dir:
+            return {"success": False, "error": "No ComfyUI 'models/loras' folder found. Set the ComfyUI root or a model folder that contains 'loras' in Settings."}
         if not model_filename:
-            models = cls.list_trained_models(project_dir)
-            valid = [m for m in models if not m["is_empty"]]
+            valid = [m for m in cls.list_trained_models(project_dir) if m["verified"]]
             if not valid:
-                return {
-                    "success": False,
-                    "error": "No trained safetensors model found to deploy."
-                }
-            source_file = Path(valid[0]["filepath"])
+                return {"success": False, "error": "No usable LoRA found to deploy."}
+            source = Path(valid[0]["filepath"])
         else:
-            source_file = out_dir / model_filename
-            if not source_file.exists():
-                source_file = Path(model_filename)
-            if not source_file.exists():
-                return {
-                    "success": False,
-                    "error": f"Model file '{model_filename}' not found."
-                }
-
-        truth = cls._artifact_truth(source_file)
+            source = out_dir / model_filename
+            if not source.exists():
+                source = Path(model_filename)
+            if not source.exists():
+                return {"success": False, "error": f"Model file '{model_filename}' not found."}
+        truth = cls._artifact_truth(source)
         if not truth["verified"]:
-            return {"success": False, "error": f"Refusing deployment of unverified artifact: {truth.get('reason', 'unknown provenance')}"}
-        base_mdl = str(truth["data"].get("base_model", ""))
-        if "sdxl" not in base_mdl.lower() and "sdxl" not in str(truth.get("architecture", "")).lower():
-            return {"success": False, "error": "This ComfyUI test workflow supports verified SDXL LoRAs only."}
-
-        dest_file = comfy_lora_dir / source_file.name
+            return {"success": False, "error": f"Refusing to deploy an unusable artifact: {truth.get('reason')}"}
+        dest = comfy_lora_dir / source.name
         try:
-            shutil.copy2(str(source_file), str(dest_file))
-            logger.info(f"Successfully deployed LoRA to ComfyUI: {dest_file}")
-
-            # Also create an interactive ComfyUI Test Workflow
-            from app.services.dataset_service import DatasetService
-            meta = DatasetService.load_project_meta(project_dir) or {}
-            trigger = meta.get("trigger_token", "BendyBot")
-            char_name = meta.get("character_name", "character")
-            base_ckpt_val = truth["data"].get("base_checkpoint") or "sd_xl_base_1.0_0.9vae.safetensors"
-
-            test_workflow = {
-                "1": {
-                    "inputs": {"ckpt_name": Path(base_ckpt_val).name},
-                    "class_type": "CheckpointLoaderSimple"
-                },
-                "2": {
-                    "inputs": {
-                        "lora_name": source_file.name,
-                        "strength_model": 0.85,
-                        "strength_clip": 0.85,
-                        "model": ["1", 0],
-                        "clip": ["1", 1]
-                    },
-                    "class_type": "LoraLoader"
-                },
-                "3": {
-                    "inputs": {
-                        "text": f"{trigger}, vintage 1930s rubberhose animation, {char_name} smiling, monochrome ink on celluloid, clean lines",
-                        "clip": ["2", 1]
-                    },
-                    "class_type": "CLIPTextEncode"
-                },
-                "4": {
-                    "inputs": {
-                        "text": "photorealistic, 3d render, modern anime, blurry, extra limbs, color",
-                        "clip": ["2", 1]
-                    },
-                    "class_type": "CLIPTextEncode"
-                },
-                "5": {
-                    "inputs": {
-                        "seed": 42,
-                        "steps": 30,
-                        "cfg": 5.0,
-                        "sampler_name": "euler",
-                        "scheduler": "simple",
-                        "denoise": 1.0,
-                        "model": ["2", 0],
-                        "positive": ["3", 0],
-                        "negative": ["4", 0],
-                        "latent_image": ["6", 0]
-                    },
-                    "class_type": "KSampler"
-                },
-                "6": {
-                    "inputs": {"width": 1024, "height": 1024, "batch_size": 1},
-                    "class_type": "EmptyLatentImage"
-                },
-                "7": {
-                    "inputs": {"samples": ["5", 0], "vae": ["1", 2]},
-                    "class_type": "VAEDecode"
-                },
-                "8": {
-                    "inputs": {"filename_prefix": f"Retro_{trigger}", "images": ["7", 0]},
-                    "class_type": "SaveImage"
-                }
-            }
-
-            workflow_dest = p_dir / "Training" / f"comfyui_test_{source_file.stem}.json"
-            workflow_dest.write_text(json.dumps(test_workflow, indent=2), encoding="utf-8")
-
-            return {
-                "success": True,
-                "source_file": str(source_file.resolve()),
-                "deployed_file": str(dest_file.resolve()),
-                "file_size_kb": round(dest_file.stat().st_size / 1024, 1),
-                "comfyui_workflow_file": str(workflow_dest.resolve()),
-                "message": f"Successfully deployed '{source_file.name}' to ComfyUI models/loras!"
-            }
-        except Exception as e:
-            logger.error(f"Failed to deploy LoRA to ComfyUI: {e}", exc_info=True)
-            return {
-                "success": False,
-                "error": f"Copy failed: {str(e)}"
-            }
+            shutil.copy2(str(source), str(dest))
+            base_ckpt = truth["data"].get("base_checkpoint")
+            base_name = Path(base_ckpt).name if base_ckpt else ""
+            family = truth.get("family", "sdxl")
+            comps = {}
+            if family == "flux":
+                spec = get_architecture("flux-1-dev")
+                for cname, cspec in spec.get("components", {}).items():
+                    found = ModelRegistry.find_component(cspec)
+                    comps[cname] = found.name if found else None
+                if not base_name:
+                    cands = ModelRegistry.find_checkpoints(families=["flux"])
+                    base_name = cands[0]["name"] if cands else "flux1-dev.safetensors"
+            elif not base_name:
+                cands = ModelRegistry.find_checkpoints(families=[family])
+                base_name = cands[0]["name"] if cands else "model.safetensors"
+            workflow = cls.build_comfyui_workflow(project_dir, source.name, family, base_name, comps)
+            wf_path = Path(project_dir) / "Training" / f"comfyui_test_{source.stem}.json"
+            wf_path.write_text(json.dumps(workflow, indent=2), encoding="utf-8")
+            return {"success": True, "source_file": str(source.resolve()), "deployed_file": str(dest.resolve()), "file_size_kb": round(dest.stat().st_size / 1024, 1),
+                    "comfyui_workflow_file": str(wf_path.resolve()), "message": f"Copied '{source.name}' to {comfy_lora_dir}. API-format workflow saved next to the project."}
+        except Exception as exc:
+            logger.error("Deploy failed: %s", exc, exc_info=True)
+            return {"success": False, "error": f"Copy failed: {exc}"}

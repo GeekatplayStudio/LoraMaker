@@ -97,12 +97,14 @@ if %errorlevel% neq 0 (
 echo.
 echo [INFO] Verifying installation and environment health...
 python -c "import torch; print('  [OK] PyTorch:', torch.__version__, '| CUDA Available:', torch.cuda.is_available(), '| GPU:', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'None (CPU)')"
-python -c "import diffusers, transformers, cv2, fastapi, uvicorn, safetensors, ollama; print('  [OK] Diffusers, Transformers, OpenCV, Ollama, and FastAPI loaded cleanly!')"
+python -c "import diffusers, transformers, peft, accelerate, cv2, fastapi, uvicorn, safetensors, ollama; print('  [OK] Diffusers, PEFT, Transformers, OpenCV, Ollama and FastAPI loaded cleanly!')"
+python -c "import bitsandbytes" >nul 2>&1 || echo   [WARN] bitsandbytes not available: the trainer will use plain AdamW.
 
 echo.
 echo ==============================================================
 echo   Geekatplay LoRA Maker installation completed successfully!
 echo   Launch anytime by running: start.bat
+echo   Optional (FLUX / SD3 training): install_kohya.ps1
 echo ==============================================================
 echo.
 

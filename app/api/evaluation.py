@@ -1,9 +1,12 @@
+from typing import List, Optional
+
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel, Field
-from typing import Optional, Dict, Any, List
+from pydantic import BaseModel
+
 from app.services.evaluation_service import EvaluationService
 
 router = APIRouter(prefix="/api/evaluation", tags=["LoRA Evaluation & Diagnostics"])
+
 
 class RenderTestRequest(BaseModel):
     project_dir: str
@@ -11,49 +14,53 @@ class RenderTestRequest(BaseModel):
     negative_prompt: Optional[str] = ""
     lora_scale: Optional[float] = 0.85
     seed: Optional[int] = 42
-    steps: Optional[int] = 30
+    steps: Optional[int] = 25
+    cfg: Optional[float] = 6.0
     model_filename: Optional[str] = None
     base_checkpoint: Optional[str] = None
     aspect_ratio: Optional[str] = "1:1"
     framing_mode: Optional[str] = "pad"
+    resolution: Optional[int] = None
+
+
+class CompareRequest(BaseModel):
+    project_dir: str
+    prompt: str
+    negative_prompt: Optional[str] = ""
+    scales: Optional[List[float]] = None
+    seed: Optional[int] = 42
+    steps: Optional[int] = 25
+    cfg: Optional[float] = 6.0
+    model_filename: Optional[str] = None
+    base_checkpoint: Optional[str] = None
+    aspect_ratio: Optional[str] = "1:1"
+
 
 class DeployComfyRequest(BaseModel):
     project_dir: str
     model_filename: Optional[str] = None
 
+
 @router.get("/base_checkpoints")
-def list_base_checkpoints():
-    """Lists available SDXL and diffusion base checkpoints installed in ComfyUI."""
+def list_base_checkpoints(family: Optional[str] = Query(None, description="sd15 | sd2 | sdxl | flux | sd3")):
     try:
-        checkpoints = EvaluationService.get_available_base_checkpoints()
-        return {
-            "success": True,
-            "count": len(checkpoints),
-            "checkpoints": checkpoints
-        }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        checkpoints = EvaluationService.get_available_base_checkpoints(family)
+        return {"success": True, "count": len(checkpoints), "checkpoints": checkpoints}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
 
 @router.get("/models")
-def list_models(project_dir: str = Query(..., description="Project directory path")):
-    """Lists all trained .safetensors files in the project's Training/output folder."""
+def list_models(project_dir: str = Query(...)):
     try:
         models = EvaluationService.list_trained_models(project_dir)
-        return {
-            "success": True,
-            "project_dir": project_dir,
-            "count": len(models),
-            "models": models
-        }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        return {"success": True, "project_dir": project_dir, "count": len(models), "models": models}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
 
 @router.get("/inspect")
-def inspect_model(
-    project_dir: str = Query(..., description="Project directory path"),
-    model_filename: Optional[str] = Query(None, description="Safetensors filename to inspect")
-):
-    """Deeply inspects tensors, rank, alpha, norms, and health grade of a trained LoRA."""
+def inspect_model(project_dir: str = Query(...), model_filename: Optional[str] = Query(None)):
     try:
         res = EvaluationService.inspect_lora_model(project_dir, model_filename)
         if not res.get("success"):
@@ -61,53 +68,59 @@ def inspect_model(
         return res
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
 
 @router.get("/analytics")
-def get_training_analytics(
-    project_dir: str = Query(..., description="Project directory path"),
-    model_filename: Optional[str] = Query(None, description="Safetensors filename")
-):
-    """Returns loss convergence telemetry, dataset stats, and hardware profiles."""
+def get_training_analytics(project_dir: str = Query(...), model_filename: Optional[str] = Query(None)):
     try:
-        res = EvaluationService.get_training_analytics(project_dir, model_filename)
-        return res
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        return EvaluationService.get_training_analytics(project_dir, model_filename)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
 
 @router.get("/prompts")
-def get_prompts(project_dir: str = Query(..., description="Project directory path")):
-    """Generates 6 categorized suggested test prompts tailored to the trained character."""
+def get_prompts(project_dir: str = Query(...), use_llm: bool = Query(False)):
     try:
-        res = EvaluationService.generate_suggested_prompts(project_dir)
-        return res
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        return EvaluationService.generate_suggested_prompts(project_dir, use_llm=use_llm)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
 
 @router.post("/test_render")
 def test_render(req: RenderTestRequest):
-    """Executes a live test render simulating the trained LoRA cel frame generation."""
     try:
-        res = EvaluationService.render_test_sample(
-            project_dir=req.project_dir,
-            prompt=req.prompt,
-            negative_prompt=req.negative_prompt or "",
-            lora_scale=req.lora_scale if req.lora_scale is not None else 0.85,
-            seed=req.seed if req.seed is not None else 42,
-            steps=req.steps or 30,
-            model_filename=req.model_filename,
-            base_checkpoint=req.base_checkpoint,
-            aspect_ratio=req.aspect_ratio or "1:1",
-            framing_mode=req.framing_mode or "pad"
-        )
-        return res
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        return EvaluationService.render_test_sample(
+            project_dir=req.project_dir, prompt=req.prompt, negative_prompt=req.negative_prompt or "", lora_scale=req.lora_scale if req.lora_scale is not None else 0.85,
+            seed=req.seed if req.seed is not None else 42, steps=req.steps or 25, model_filename=req.model_filename, base_checkpoint=req.base_checkpoint,
+            aspect_ratio=req.aspect_ratio or "1:1", framing_mode=req.framing_mode or "pad", cfg=req.cfg or 6.0, resolution=req.resolution)
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@router.post("/compare")
+def compare(req: CompareRequest):
+    """Same prompt + seed at several LoRA strengths (0 = untouched base model) with difference metrics."""
+    try:
+        return EvaluationService.compare_lora(req.project_dir, req.prompt, req.negative_prompt or "", req.scales, req.seed or 42, req.steps or 25,
+                                             req.model_filename, req.base_checkpoint, req.aspect_ratio or "1:1", cfg=req.cfg or 6.0)
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@router.post("/unload")
+def unload_pipeline():
+    EvaluationService.unload_pipeline()
+    return {"success": True}
+
 
 @router.post("/deploy_comfyui")
 def deploy_to_comfyui(req: DeployComfyRequest):
-    """Copies trained LoRA to D:/ComfyUI/ComfyUI/models/loras/ and creates test workflow."""
     try:
         res = EvaluationService.deploy_to_comfyui(req.project_dir, req.model_filename)
         if not res.get("success"):
@@ -115,5 +128,5 @@ def deploy_to_comfyui(req: DeployComfyRequest):
         return res
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))

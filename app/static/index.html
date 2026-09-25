@@ -18,26 +18,26 @@
       <div class="brand-logo">⚡</div>
       <div>
         <h1 class="brand-title">GEEKATPLAY LORA MAKER</h1>
-        <div class="brand-subtitle">Universal Studio by Vladimir Chopine • Geekatplay Studio</div>
+        <div class="brand-subtitle">Video → dataset → captions → real LoRA training → A/B test • Vladimir Chopine, Geekatplay Studio</div>
       </div>
     </div>
 
     <!-- Navigation Tabs -->
     <nav class="nav-tabs" id="main-navigation">
       <button class="tab-btn active" data-tab="scrubber" id="tab-btn-scrubber">
-        <span>🎬</span> Timeline Scrubber
+        <span>🎬</span> Video & Frames
       </button>
       <button class="tab-btn" data-tab="gallery" id="tab-btn-gallery">
-        <span>🗃️</span> Keyframe Gallery
+        <span>🗃️</span> Dataset & Captions
       </button>
       <button class="tab-btn" data-tab="supervisor" id="tab-btn-supervisor">
-        <span>🤖</span> Supervisor Studio
+        <span>🤖</span> Assistant
       </button>
       <button class="tab-btn" data-tab="training" id="tab-btn-training">
         <span>⚡</span> LoRA Training
       </button>
       <button class="tab-btn" data-tab="evaluation" id="tab-btn-evaluation">
-        <span>🧪</span> Diagnostics & Testing
+        <span>🧪</span> Evaluate & Test
       </button>
     </nav>
 
@@ -47,7 +47,7 @@
         <option value="">Loading Projects...</option>
       </select>
       <button class="btn-secondary" id="btn-open-settings" style="padding: 6px 12px; font-size: 0.82rem; display: flex; align-items: center; gap: 6px;" title="Configure model directories, download paths, and drive storage">
-        <span>⚙️</span> Storage & Paths
+        <span>⚙️</span> Settings
       </button>
       <button class="btn-secondary" id="btn-open-console" onclick="DiagnosticsConsole.openModal()" style="padding: 6px 12px; font-size: 0.82rem; display: flex; align-items: center; gap: 6px; border-color: rgba(239, 68, 68, 0.4);" title="Open Error & Diagnostics Console to view logs, tracebacks, and copy reports">
         <span>🖥️</span> Logs & Errors
@@ -83,11 +83,12 @@
           
           <!-- Source video controls bar -->
           <div style="display: flex; gap: 10px; align-items: center;">
-            <input type="text" id="video-path-input" class="form-input mono" placeholder="Paste local video path or browse folder..." style="flex: 1;" />
+            <input type="text" id="video-path-input" class="form-input mono" placeholder="Paste a local video path (mp4, mov, mkv, webm…) or pick one from the project" style="flex: 1;" />
             <button type="button" class="btn-secondary btn-browse-folder" data-target="video-path-input" title="Browse directories for video files or reels" style="padding: 10px 14px; font-size: 0.85rem; display: flex; align-items: center; gap: 6px; white-space: nowrap;">
               📁 Browse...
             </button>
-            <button class="btn-secondary" id="btn-load-video-path">Load Reel</button>
+            <select id="project-video-select" class="form-select mono" style="max-width: 220px; font-size: 0.8rem;" title="Videos in this project's Input_Video folder"><option value="">Project videos…</option></select>
+            <button class="btn-secondary" id="btn-load-video-path">Load</button>
             <label class="btn-secondary" style="cursor: pointer; display: flex; align-items: center; gap: 6px;">
               📁 Upload Video
               <input type="file" id="video-file-input" accept="video/*" style="display: none;" />
@@ -99,8 +100,8 @@
             <video id="main-video" preload="auto" style="display: none;"></video>
             <div class="video-placeholder" id="video-placeholder">
               <div class="icon">📽️</div>
-              <h3>No Video Reel Loaded</h3>
-              <p>Upload a video or enter a file path to scrub through frames and cut cel scans.</p>
+              <h3>No video loaded</h3>
+              <p>Upload a video, pick one from the project, or paste a path. Then auto-extract frames or cut them by hand.</p>
             </div>
           </div>
 
@@ -127,48 +128,106 @@
           </div>
         </div>
 
-        <!-- Right: Cel Frame Cutter Action Panel -->
-        <div class="cut-action-panel glass-panel">
-          <h2 class="panel-title">✂ Cel Scan Extraction</h2>
+        <!-- Right: Frame extraction panel -->
+        <div class="cut-action-panel glass-panel" style="overflow-y: auto; max-height: calc(100vh - 140px);">
+          <h2 class="panel-title">🖼️ Frame Extraction</h2>
 
           <div class="form-group">
-            <label class="form-label" for="char-token-input">Character Trigger Token</label>
-            <input type="text" id="char-token-input" class="form-input mono" value="BendyBot" placeholder="e.g. BendyBot, OldManPete" />
-            <small style="color: var(--text-dim); font-size: 0.75rem;">Prefix for standard LoRA datasets & filenames.</small>
+            <label class="form-label" for="char-token-input">Trigger token (from project)</label>
+            <input type="text" id="char-token-input" class="form-input mono" value="" placeholder="e.g. mysubject_v1" />
+            <small style="color: var(--text-dim); font-size: 0.75rem;">Used as file prefix and as the first word of every caption.</small>
           </div>
 
           <div class="form-group">
-            <label class="form-label" for="style-token-input">Style Tokens & Aesthetic</label>
-            <input type="text" id="style-token-input" class="form-input" value="vintage 1930s rubber hose cel animation, monochrome ink" />
+            <label class="form-label" for="style-token-input">Style / context notes for the captioner</label>
+            <input type="text" id="style-token-input" class="form-input" value="" placeholder="e.g. photograph, natural light — or leave empty" />
+          </div>
+
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+            <div class="form-group">
+              <label class="form-label" for="extract-resolution">Training resolution</label>
+              <select id="extract-resolution" class="form-select mono">
+                <option value="1024" selected>1024 px (SDXL / FLUX)</option>
+                <option value="768">768 px (SD2 / low VRAM)</option>
+                <option value="512">512 px (SD 1.5)</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="extract-framing">Fit mode (never stretched)</label>
+              <select id="extract-framing" class="form-select mono">
+                <option value="bucket" selected>Bucket (aspect kept, ×64)</option>
+                <option value="pad">Pad / letterbox</option>
+                <option value="crop">Square centre crop</option>
+                <option value="native">Native size</option>
+              </select>
+            </div>
           </div>
 
           <div class="form-group">
-            <label class="form-label" for="vision-model-select">Ollama Vision Scanner Model</label>
+            <label class="form-label" for="vision-model-select">Ollama vision model for captions</label>
             <select id="vision-model-select" class="form-select">
-              <option value="qwen2.5vl:7b">qwen2.5vl:7b (Recommended)</option>
-              <option value="qwen3-vl:4b">qwen3-vl:4b</option>
-              <option value="llama3.2-vision:latest">llama3.2-vision:latest</option>
-              <option value="llava:latest">llava:latest</option>
+              <option value="">Scanning Ollama…</option>
             </select>
           </div>
 
           <label class="form-checkbox">
             <input type="checkbox" id="auto-caption-check" checked />
-            <span>Auto-generate LoRA caption via Ollama upon cut</span>
+            <span>Caption automatically after extraction</span>
           </label>
 
           <button class="btn-cut" id="btn-cut-frame">
-            <span>✂ Cut Cel Frame</span>
+            <span>✂ Cut current frame</span>
             <span class="cut-hotkey-badge">Hotkey: C</span>
           </button>
 
-          <!-- Hotkey cheatsheet -->
-          <div style="background: rgba(10, 12, 16, 0.5); padding: 14px; border-radius: var(--radius-md); border: 1px solid var(--border-color); font-size: 0.8rem; display: flex; flex-direction: column; gap: 6px;">
-            <div style="font-weight: 600; color: #fde68a;">Keyboard Controls:</div>
-            <div style="display: flex; justify-content: space-between;"><span>Frame Step:</span> <span class="mono">← / →</span></div>
-            <div style="display: flex; justify-content: space-between;"><span>Jump 10 Frames:</span> <span class="mono">Shift + ← / →</span></div>
-            <div style="display: flex; justify-content: space-between;"><span>Play / Pause:</span> <span class="mono">Spacebar</span></div>
-            <div style="display: flex; justify-content: space-between;"><span>Cut Cel Frame:</span> <span class="mono">C key</span></div>
+          <!-- Auto extraction -->
+          <div style="background: rgba(10, 12, 16, 0.55); padding: 14px; border-radius: var(--radius-md); border: 1px solid var(--border-color); display: flex; flex-direction: column; gap: 10px;">
+            <div style="font-weight: 600; color: #fde68a;">⚡ Auto-extract frames from the whole video</div>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+              <div class="form-group" style="margin: 0;">
+                <label class="form-label" for="auto-count">How many frames</label>
+                <input type="number" id="auto-count" class="form-input mono" value="24" min="1" max="500" />
+              </div>
+              <div class="form-group" style="margin: 0;">
+                <label class="form-label" for="auto-method">Selection</label>
+                <select id="auto-method" class="form-select mono">
+                  <option value="scene" selected>Scene changes + sharpest</option>
+                  <option value="even">Evenly spaced + sharpest</option>
+                </select>
+              </div>
+              <div class="form-group" style="margin: 0;">
+                <label class="form-label" for="auto-sharpness">Min sharpness</label>
+                <input type="number" id="auto-sharpness" class="form-input mono" value="15" min="0" step="1" title="Variance of Laplacian; raise to reject blurry frames" />
+              </div>
+              <div class="form-group" style="margin: 0;">
+                <label class="form-label" for="auto-dedupe">Duplicate distance</label>
+                <input type="number" id="auto-dedupe" class="form-input mono" value="6" min="0" max="20" title="Perceptual-hash distance; lower keeps more similar frames" />
+              </div>
+            </div>
+            <button class="btn-primary" id="btn-auto-extract" style="padding: 10px;">⚡ Auto-extract frames</button>
+            <div id="auto-extract-progress" style="display: none;">
+              <div class="progress-bar-container"><div class="progress-bar-fill" id="auto-extract-fill" style="width: 0%;"></div></div>
+              <div class="mono" id="auto-extract-msg" style="font-size: 0.74rem; color: var(--text-dim); margin-top: 4px;"></div>
+              <button class="btn-secondary" id="btn-auto-cancel" style="margin-top: 6px; padding: 4px 10px; font-size: 0.75rem;">Cancel</button>
+            </div>
+          </div>
+
+          <!-- Import image folder -->
+          <div style="background: rgba(10, 12, 16, 0.55); padding: 14px; border-radius: var(--radius-md); border: 1px solid var(--border-color); display: flex; flex-direction: column; gap: 8px;">
+            <div style="font-weight: 600; color: #fde68a;">📂 Or import an image folder</div>
+            <div style="display: flex; gap: 8px;">
+              <input type="text" id="import-dir-input" class="form-input mono" placeholder="Folder with images (+ optional .txt captions)" style="flex: 1; font-size: 0.8rem;" />
+              <button type="button" class="btn-secondary btn-browse-folder" data-target="import-dir-input" style="padding: 8px 10px; font-size: 0.8rem; white-space: nowrap;">📁</button>
+            </div>
+            <button class="btn-secondary" id="btn-import-images" style="padding: 8px;">Import & fit images</button>
+          </div>
+
+          <div style="background: rgba(10, 12, 16, 0.5); padding: 12px; border-radius: var(--radius-md); border: 1px solid var(--border-color); font-size: 0.78rem; display: flex; flex-direction: column; gap: 4px;">
+            <div style="font-weight: 600; color: #fde68a;">Keyboard</div>
+            <div style="display: flex; justify-content: space-between;"><span>Frame step</span> <span class="mono">← / →</span></div>
+            <div style="display: flex; justify-content: space-between;"><span>Jump 10 frames</span> <span class="mono">Shift + ← / →</span></div>
+            <div style="display: flex; justify-content: space-between;"><span>Play / pause</span> <span class="mono">Space</span></div>
+            <div style="display: flex; justify-content: space-between;"><span>Cut frame</span> <span class="mono">C</span></div>
           </div>
         </div>
 
@@ -177,47 +236,52 @@
 
     <!-- TAB 2: KEYFRAME GALLERY & CAPTIONS -->
     <section class="workspace-panel" id="tab-gallery">
-      <!-- Gallery Stat Bar -->
-      <div class="gallery-header glass-panel">
+      <div class="gallery-header glass-panel" style="flex-wrap: wrap; gap: 14px;">
         <div class="stat-group">
           <div class="stat-item">
-            <span class="stat-label">Total Cel Scans</span>
+            <span class="stat-label">Images</span>
             <span class="stat-value highlight" id="stat-total-frames">0</span>
           </div>
           <div class="stat-item">
-            <span class="stat-label">Captioned (.txt)</span>
+            <span class="stat-label">Captioned</span>
             <span class="stat-value" id="stat-captioned-frames">0</span>
           </div>
           <div class="stat-item">
-            <span class="stat-label">Pending Captions</span>
+            <span class="stat-label">Missing captions</span>
             <span class="stat-value" id="stat-uncaptioned-frames">0</span>
           </div>
           <div class="stat-item">
-            <span class="stat-label">Dataset Readiness</span>
+            <span class="stat-label">Ready</span>
             <span class="stat-value" id="stat-completion-pct" style="color: var(--cyan-accent);">0%</span>
           </div>
         </div>
 
-        <div class="gallery-actions">
-          <button class="btn-primary" id="btn-batch-caption">
-            ✨ Auto-Caption All Pending (Ollama)
-          </button>
-          <button class="btn-secondary" id="btn-export-kohya">
-            📦 Export for Kohya_ss
-          </button>
-          <button class="btn-secondary" id="btn-export-comfyui">
-            🎨 Export for ComfyUI
-          </button>
-          <button class="btn-secondary" id="btn-refresh-gallery">
-            🔄 Refresh
-          </button>
+        <div class="gallery-actions" style="align-items: center; flex-wrap: wrap;">
+          <select id="caption-style-select" class="form-select mono" style="max-width: 190px; font-size: 0.8rem;" title="Caption format">
+            <option value="natural" selected>Natural sentences (FLUX/SDXL)</option>
+            <option value="tags">Booru-style tags (anime/SD1.5)</option>
+            <option value="hybrid">Tags + sentence</option>
+          </select>
+          <button class="btn-primary" id="btn-batch-caption">✨ Auto-caption missing (Ollama)</button>
+          <button class="btn-secondary" id="btn-batch-recaption" title="Re-caption every image, overwriting existing captions">♻️ Re-caption all</button>
+          <button class="btn-secondary" id="btn-dataset-audit">🔍 Audit dataset</button>
+          <button class="btn-secondary" id="btn-export-kohya">📦 Export dataset</button>
+          <button class="btn-secondary" id="btn-refresh-gallery">🔄</button>
         </div>
       </div>
 
-      <!-- Keyframes Grid -->
-      <div class="keyframes-grid" id="keyframes-grid">
-        <!-- Rendered by gallery.js -->
+      <div id="caption-progress" class="glass-panel" style="display: none; padding: 12px 18px; margin-bottom: 14px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+          <span class="mono" id="caption-progress-title" style="font-weight: 600; color: #fde68a;">Captioning…</span>
+          <button class="btn-secondary" id="btn-caption-cancel" style="padding: 3px 10px; font-size: 0.75rem;">Cancel</button>
+        </div>
+        <div class="progress-bar-container"><div class="progress-bar-fill" id="caption-progress-fill" style="width: 0%;"></div></div>
+        <div class="mono" id="caption-progress-msg" style="font-size: 0.75rem; color: var(--text-dim); margin-top: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"></div>
       </div>
+
+      <div id="dataset-audit-box" class="glass-panel" style="display: none; padding: 14px 18px; margin-bottom: 14px; font-size: 0.84rem;"></div>
+
+      <div class="keyframes-grid" id="keyframes-grid"></div>
     </section>
 
     <!-- TAB 3: SUPERVISOR AGENT STUDIO -->
@@ -233,7 +297,7 @@
               <div class="msg-bubble">
 Welcome to **Geekatplay LoRA Maker** by Vladimir Chopine (Geekatplay Studio)!
 
-I coordinate your creative workflow across all subjects—photoreal portraits, anime/manga, stylized 3D, vintage animation, concept environments, and product designs:
+I know the whole pipeline (extract → caption → audit → train → evaluate) and can inspect your project. Works for any subject or style:
 - **Hardware Advisor**: Auto-detecting GPU tier and calculating optimal batch size & LoRA rank.
 - **Visual Agent**: Recommending unique trigger tokens and auto-captioning keyframe scans via local vision models.
 - **Video Agent**: Ingesting footage, enforcing non-distorted aspect ratio bucketing, and curating training poses.
@@ -248,7 +312,7 @@ Select a preset or ask me anything to get started!
           <!-- Quick Prompts Chips -->
           <div class="quick-prompts">
             <button class="prompt-chip" data-prompt="Check hardware profile and GPU VRAM recommendations">💻 Hardware & GPU Specs</button>
-            <button class="prompt-chip" data-prompt="Audit dataset readiness for LoRA training">🔍 Audit Dataset Readiness</button>
+            <button class="prompt-chip" data-prompt="Audit dataset readiness for LoRA training">🔍 Audit dataset</button>
             <button class="prompt-chip" data-prompt="Generate 3-scene storyboard script with dynamic cinematic cues">📜 Generate Storyboard</button>
             <button class="prompt-chip" data-prompt="Recommend optimal trigger tokens and prompt descriptors">🎨 Style & Trigger Advice</button>
           </div>
@@ -283,123 +347,122 @@ Select a preset or ask me anything to get started!
         <div class="glass-panel" style="padding: 24px; display: flex; flex-direction: column; gap: 20px;">
           <h2 class="panel-title">⚡ LoRA Pipeline Configuration</h2>
 
-          <!-- Architecture selector -->
-          <!-- Architecture selector -->
+          <!-- Architecture selector (rendered from /api/training/capabilities) -->
           <div class="form-group">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-              <label class="form-label" style="margin-bottom: 0;">Target Diffusion Architecture</label>
-              <!-- Category Filter Buttons -->
+              <label class="form-label" style="margin-bottom: 0;">Target architecture</label>
               <div class="model-filters" style="display: flex; gap: 6px;">
                 <button type="button" class="prompt-chip active-filter" data-filter="all" style="padding: 4px 10px; font-size: 0.75rem;">All</button>
-                <button type="button" class="prompt-chip" data-filter="image" style="padding: 4px 10px; font-size: 0.75rem;">🖼️ Images</button>
+                <button type="button" class="prompt-chip" data-filter="image" style="padding: 4px 10px; font-size: 0.75rem;">🖼️ Image</button>
                 <button type="button" class="prompt-chip" data-filter="video" style="padding: 4px 10px; font-size: 0.75rem;">🎞️ Video</button>
-                <button type="button" class="prompt-chip" data-filter="turbo" style="padding: 4px 10px; font-size: 0.75rem; color: #fbbf24;">⚡ Turbo</button>
+                <button type="button" class="prompt-chip" data-filter="available" style="padding: 4px 10px; font-size: 0.75rem; color: #34d399;">✅ Trainable here</button>
               </div>
             </div>
-
-            <div class="model-selection-cards" style="max-height: 280px; overflow-y: auto; padding-right: 4px;">
-              <!-- Image Models -->
-              <div class="model-card selected" data-model-id="flux-1-dev" data-category="image">
-                <div class="model-card-title"><span>FLUX.1 [dev]</span> <span class="model-card-cat">Image</span></div>
-                <div class="model-card-desc">12B Rectified Flow model. State of the art for detailed vintage ink illustrations.</div>
-              </div>
-              <div class="model-card" data-model-id="flux-1-schnell" data-category="image" data-turbo="true">
-                <div class="model-card-title"><span>FLUX.1 [schnell]</span> <span class="model-card-cat" style="color: #fbbf24;">⚡ Turbo</span></div>
-                <div class="model-card-desc">4-step distilled rectified flow for ultra-fast generation and testing.</div>
-              </div>
-              <div class="model-card" data-model-id="qwen-image" data-category="image">
-                <div class="model-card-title"><span>Qwen Image (DiT)</span> <span class="model-card-cat" style="color: #38bdf8;">Image</span></div>
-                <div class="model-card-desc">Alibaba Qwen multimodal vision transformer with unmatched prompt compliance & character identity.</div>
-              </div>
-              <div class="model-card" data-model-id="z-image" data-category="image">
-                <div class="model-card-title"><span>Z-Image DiT</span> <span class="model-card-cat" style="color: #38bdf8;">Image</span></div>
-                <div class="model-card-desc">High-fidelity stylized cel & rubber-hose diffusion transformer architecture.</div>
-              </div>
-              <div class="model-card" data-model-id="sdxl-1.0" data-category="image">
-                <div class="model-card-title"><span>SDXL 1.0</span> <span class="model-card-cat">Image</span></div>
-                <div class="model-card-desc">Classic base model with high compatibility for rubber-hose & cel animation.</div>
-              </div>
-
-              <!-- Video Models -->
-              <div class="model-card" data-model-id="minimax-video" data-category="video">
-                <div class="model-card-title"><span>MiniMax / Hunyuan</span> <span class="model-card-cat" style="color: #10b981;">Video</span></div>
-                <div class="model-card-desc">13B cinematic video diffusion with dynamic cartoon physics and squash/stretch.</div>
-              </div>
-              <div class="model-card" data-model-id="wan-2.1-t2v" data-category="video">
-                <div class="model-card-title"><span>Wan2.1 (14B Full)</span> <span class="model-card-cat" style="color: #10b981;">Video</span></div>
-                <div class="model-card-desc">Cutting-edge open video model with motion brushes & trajectory controls.</div>
-              </div>
-              <div class="model-card" data-model-id="wan-2.1-turbo" data-category="video" data-turbo="true">
-                <div class="model-card-title"><span>Wan2.1 ⚡ Turbo</span> <span class="model-card-cat" style="color: #fbbf24;">⚡ Turbo</span></div>
-                <div class="model-card-desc">Few-step (4-8 step) distilled Wan2.1 video diffusion for rapid motion iteration.</div>
-              </div>
-              <div class="model-card" data-model-id="ltx-video" data-category="video">
-                <div class="model-card-title"><span>LTX-Video</span> <span class="model-card-cat" style="color: #10b981;">Video</span></div>
-                <div class="model-card-desc">High-speed video generation model for 2-4 second motion clips.</div>
-              </div>
-              <div class="model-card" data-model-id="ltx-video-turbo" data-category="video" data-turbo="true">
-                <div class="model-card-title"><span>LTX-Video ⚡ Turbo</span> <span class="model-card-cat" style="color: #fbbf24;">⚡ Turbo</span></div>
-                <div class="model-card-desc">Real-time 8-step motion diffusion, ultra-low VRAM footprint (<12GB).</div>
-              </div>
-              <div class="model-card" data-model-id="cogvideox-5b" data-category="video">
-                <div class="model-card-title"><span>CogVideoX-5B</span> <span class="model-card-cat" style="color: #10b981;">Video</span></div>
-                <div class="model-card-desc">THUDM temporal diffusion with high frame coherence for animated character cycles.</div>
-              </div>
+            <div class="model-selection-cards" id="model-cards-container" style="max-height: 300px; overflow-y: auto; padding-right: 4px;">
+              <div style="color: var(--text-dim); font-size: 0.82rem; padding: 10px;">Probing local trainers and model folders…</div>
             </div>
           </div>
 
-                    <!-- Auto-Tune Notification Badge -->
-          <div id="auto-tune-badge" style="display: none; padding: 8px 14px; background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.4); border-radius: 8px; color: #38bdf8; font-size: 0.82rem; margin-bottom: 14px;"></div>
+          <div id="backend-status-box" style="font-size: 0.78rem; color: var(--text-dim); background: rgba(10,12,16,0.5); border: 1px solid var(--border-color); border-radius: 8px; padding: 10px 12px;"></div>
 
-          <!-- Hyperparameters -->
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px;">
-            <div class="form-group">
-              <label class="form-label" for="train-rank-input">Network Rank (Dim)</label>
-              <input type="number" id="train-rank-input" class="form-input mono" value="16" />
+            <div class="form-group" style="grid-column: 1 / -1;">
+              <label class="form-label" for="train-base-ckpt">Base model checkpoint</label>
+              <select id="train-base-ckpt" class="form-select mono"><option value="">Auto (first matching checkpoint)</option></select>
             </div>
             <div class="form-group">
-              <label class="form-label" for="train-alpha-input">Network Alpha</label>
-              <input type="number" id="train-alpha-input" class="form-input mono" value="16" />
+              <label class="form-label" for="train-backend">Trainer backend</label>
+              <select id="train-backend" class="form-select mono">
+                <option value="auto" selected>Auto</option>
+                <option value="builtin">Built-in (Diffusers/PEFT)</option>
+                <option value="kohya">kohya sd-scripts</option>
+              </select>
             </div>
             <div class="form-group">
-              <label class="form-label" for="train-lr-input">Learning Rate</label>
+              <label class="form-label" for="train-resolution">Resolution</label>
+              <select id="train-resolution" class="form-select mono">
+                <option value="1024" selected>1024</option>
+                <option value="768">768</option>
+                <option value="512">512</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Auto-Tune badge -->
+          <div id="auto-tune-badge" style="display: none; padding: 8px 14px; background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.4); border-radius: 8px; color: #38bdf8; font-size: 0.82rem;"></div>
+
+          <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 14px;">
+            <div class="form-group">
+              <label class="form-label" for="train-rank-input">Rank (dim)</label>
+              <input type="number" id="train-rank-input" class="form-input mono" value="16" min="1" />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="train-alpha-input">Alpha</label>
+              <input type="number" id="train-alpha-input" class="form-input mono" value="16" min="1" />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="train-lr-input">Learning rate</label>
               <input type="text" id="train-lr-input" class="form-input mono" value="0.0001" />
             </div>
             <div class="form-group">
               <label class="form-label" for="train-epochs-input">Epochs</label>
-              <input type="number" id="train-epochs-input" class="form-input mono" value="5" />
+              <input type="number" id="train-epochs-input" class="form-input mono" value="10" min="1" />
             </div>
             <div class="form-group">
-              <label class="form-label" for="train-repeats-input">Image Repeats</label>
-              <input type="number" id="train-repeats-input" class="form-input mono" value="10" />
+              <label class="form-label" for="train-repeats-input">Repeats / image</label>
+              <input type="number" id="train-repeats-input" class="form-input mono" value="10" min="1" />
             </div>
             <div class="form-group">
-              <label class="form-label" for="train-batch-input">Batch Size</label>
-              <input type="number" id="train-batch-input" class="form-input mono" value="1" />
+              <label class="form-label" for="train-batch-input">Batch size</label>
+              <input type="number" id="train-batch-input" class="form-input mono" value="1" min="1" />
             </div>
           </div>
+          <div id="steps-estimate" class="mono" style="font-size: 0.78rem; color: var(--text-dim);"></div>
 
-          <!-- Execution Mode Selector -->
+          <details style="background: rgba(10, 12, 16, 0.45); border: 1px solid var(--border-color); border-radius: 8px; padding: 10px 12px;">
+            <summary style="cursor: pointer; font-weight: 600; color: #fde68a; font-size: 0.85rem;">Advanced options</summary>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 10px;">
+              <div class="form-group"><label class="form-label" for="adv-precision">Mixed precision</label>
+                <select id="adv-precision" class="form-select mono"><option value="auto" selected>auto</option><option value="bf16">bf16</option><option value="fp16">fp16</option><option value="no">fp32</option></select></div>
+              <div class="form-group"><label class="form-label" for="adv-optimizer">Optimizer</label>
+                <select id="adv-optimizer" class="form-select mono"><option value="auto" selected>auto (AdamW8bit on CUDA)</option><option value="adamw8bit">AdamW 8-bit</option><option value="adamw">AdamW</option><option value="prodigy">Prodigy (LR≈1)</option></select></div>
+              <div class="form-group"><label class="form-label" for="adv-scheduler">LR scheduler</label>
+                <select id="adv-scheduler" class="form-select mono"><option value="cosine" selected>cosine</option><option value="constant">constant</option><option value="constant_with_warmup">constant + warmup</option><option value="linear">linear</option></select></div>
+              <div class="form-group"><label class="form-label" for="adv-warmup">Warmup steps</label><input type="number" id="adv-warmup" class="form-input mono" value="0" min="0" /></div>
+              <div class="form-group"><label class="form-label" for="adv-grad-accum">Gradient accumulation</label><input type="number" id="adv-grad-accum" class="form-input mono" value="1" min="1" /></div>
+              <div class="form-group"><label class="form-label" for="adv-targets">LoRA targets (built-in)</label>
+                <select id="adv-targets" class="form-select mono"><option value="attn+ff" selected>attention + feed-forward</option><option value="attn">attention only (smaller)</option><option value="full">attention + ff + proj</option></select></div>
+              <div class="form-group"><label class="form-label" for="adv-noise-offset">Noise offset</label><input type="number" id="adv-noise-offset" class="form-input mono" value="0" step="0.01" min="0" /></div>
+              <div class="form-group"><label class="form-label" for="adv-min-snr">Min-SNR gamma (0 = off)</label><input type="number" id="adv-min-snr" class="form-input mono" value="0" step="0.5" min="0" /></div>
+              <div class="form-group"><label class="form-label" for="adv-caption-dropout">Caption dropout</label><input type="number" id="adv-caption-dropout" class="form-input mono" value="0" step="0.05" min="0" max="1" /></div>
+              <div class="form-group"><label class="form-label" for="adv-max-steps">Max steps (0 = all epochs)</label><input type="number" id="adv-max-steps" class="form-input mono" value="0" min="0" /></div>
+              <div class="form-group"><label class="form-label" for="adv-save-every">Save every N epochs (0 = final only)</label><input type="number" id="adv-save-every" class="form-input mono" value="0" min="0" /></div>
+              <div class="form-group"><label class="form-label" for="adv-seed">Seed</label><input type="number" id="adv-seed" class="form-input mono" value="42" /></div>
+              <div class="form-group" style="grid-column: 1 / -1;"><label class="form-label" for="adv-output-name">Output name (optional)</label><input type="text" id="adv-output-name" class="form-input mono" placeholder="auto: <subject>_<arch>_lora" /></div>
+            </div>
+            <div style="display: flex; flex-wrap: wrap; gap: 14px; margin-top: 8px;">
+              <label class="form-checkbox"><input type="checkbox" id="adv-grad-ckpt" checked /><span>Gradient checkpointing (less VRAM)</span></label>
+              <label class="form-checkbox"><input type="checkbox" id="adv-train-te" /><span>Also train text encoders</span></label>
+              <label class="form-checkbox"><input type="checkbox" id="adv-shuffle-tags" /><span>Shuffle tags (keeps trigger first)</span></label>
+              <label class="form-checkbox"><input type="checkbox" id="adv-flip" /><span>Horizontal flip augmentation</span></label>
+            </div>
+          </details>
+
           <div class="form-group">
-            <label class="form-label" for="train-exec-mode">Training Engine & Execution Mode</label>
+            <label class="form-label" for="train-exec-mode">Execution</label>
             <select id="train-exec-mode" class="form-select" style="border-color: var(--amber-primary);">
-              <option value="real_gpu">🔥 Real Kohya GPU Training (verified adapter output)</option>
-              <option value="validate_only">⚡ Validate prerequisites only (creates no weights)</option>
+              <option value="real_gpu">🔥 Train now (real gradient descent, verified output)</option>
+              <option value="validate_only">⚡ Validate only (checks dataset, trainer and base model; writes no weights)</option>
             </select>
-            <small style="color: var(--text-dim); font-size: 0.76rem;">
-              Real mode launches only a matching installed Kohya trainer. Validation mode never creates model weights.
-            </small>
-          <!-- Aspect Ratio & Framing Strategy -->
+          </div>
+
           <div class="form-group">
-            <label class="form-label" for="train-framing-mode">📐 Aspect Ratio & Framing Strategy</label>
+            <label class="form-label" for="train-framing-mode">📐 Image fitting</label>
             <select id="train-framing-mode" class="form-select">
-              <option value="bucket" selected>🧠 Smart Multi-Aspect Bucketing (Native 16:9, 9:16, 2:3, 3:2, 1:1 - Zero Distortion)</option>
-              <option value="pad">🛡️ Pad / Letterbox (Preserves 100% Cel Content, Fills Edges - No Crop, No Squeeze)</option>
-              <option value="crop">✂️ Center Crop (Scales to Fill & Crops Margins - No Stretch)</option>
+              <option value="bucket" selected>Aspect buckets (keeps the native ratio, dims ×64 — no distortion)</option>
+              <option value="pad">Pad / letterbox (keeps 100% of the picture, adds borders)</option>
+              <option value="crop">Square centre crop</option>
             </select>
-            <small style="color: var(--text-dim); font-size: 0.76rem;">
-              Guarantees frames from any video format (16:9, 9:16, 2:3, 3:2, 1:1) are never squeezed or stretched.
-            </small>
           </div>
 
           <!-- Readiness Audit Box -->
@@ -412,10 +475,10 @@ Select a preset or ask me anything to get started!
 
           <div style="display: flex; gap: 10px;">
             <button class="btn-secondary" id="btn-audit-dataset" style="flex: 1;">
-              🔍 Audit Dataset Readiness
+              🔍 Audit dataset
             </button>
             <button class="btn-cut" id="btn-start-training" style="flex: 2; padding: 12px;">
-              🚀 Launch LoRA Training Run
+              🚀 Start training
             </button>
           </div>
         </div>
@@ -424,12 +487,13 @@ Select a preset or ask me anything to get started!
         <div class="glass-panel" style="padding: 24px; display: flex; flex-direction: column; gap: 16px;">
           <h2 class="panel-title">📊 Live Training Telemetry</h2>
 
-          <!-- Inline Error & Diagnostics Banner -->
           <div id="training-error-banner" style="display: none;"></div>
 
-          <div style="display: flex; justify-content: space-between; align-items: center;">
+          <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
             <span id="training-status-text" class="mono" style="color: var(--cyan-accent); font-weight: 600;">Status: IDLE</span>
-            <span id="training-loss-text" class="mono" style="color: #fde68a;">Current Loss: 0.000</span>
+            <span id="training-loss-text" class="mono" style="color: #fde68a;">Loss: —</span>
+            <span id="training-eta-text" class="mono" style="color: var(--text-dim); font-size: 0.8rem;"></span>
+            <button class="btn-secondary" id="btn-stop-training" style="padding: 4px 10px; font-size: 0.75rem; display: none; color: #f87171;">⏹ Stop</button>
           </div>
 
           <div class="progress-bar-container">
@@ -446,18 +510,17 @@ Select a preset or ask me anything to get started!
           </div>
 
           <div class="form-group" style="flex: 1;">
-            <label class="form-label">Training Log Stream (Kohya / Trainer Engine)</label>
+            <label class="form-label">Trainer log</label>
             <div class="log-viewer mono" id="training-log-viewer">
-              <div>› Ready to initialize training run.</div>
-              <div>› Awaiting dataset preparation and configuration dispatch.</div>
+              <div>› Idle. Pick an architecture and press “Start training”.</div>
             </div>
           </div>
 
           <div style="font-size: 0.75rem; color: var(--text-dim); line-height: 1.4;">
-            Weights are generated in safetensors format and automatically saved in <code>Training/output/</code> for instant use in ComfyUI, WebUI, and Wan2.1.
+            Adapters are saved as Kohya-format <code>.safetensors</code> in <code>Training/output/</code> (loadable in ComfyUI, A1111/Forge, diffusers) with a <code>.metrics.json</code> provenance file.
           </div>
           <button class="btn-primary" id="btn-goto-testing" style="padding: 10px; width: 100%;">
-            🧪 Open Model Diagnostics & Test Lab
+            🧪 Open Evaluate & Test
           </button>
         </div>
 
@@ -470,9 +533,9 @@ Select a preset or ask me anything to get started!
         <div class="glass-panel" style="padding: 22px;">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; flex-wrap: wrap; gap: 10px;">
             <div>
-              <h2 class="panel-title" style="margin-bottom: 2px;">🔬 Dataset Preprocessing Transparency & Aspect Fitting</h2>
+              <h2 class="panel-title" style="margin-bottom: 2px;">🔬 Dataset preprocessing manifest</h2>
               <div style="font-size: 0.8rem; color: var(--text-dim);">
-                Complete accounting of every cel scan: exact source resolution, target fitting (1024×1024), scaling, and captions.
+                Every image: source size, fitted bucket size, whether it was upscaled, and its caption. Written at export / training start.
               </div>
             </div>
             <button class="btn-secondary" id="btn-refresh-manifest" style="padding: 6px 12px; font-size: 0.8rem;">
@@ -487,16 +550,16 @@ Select a preset or ask me anything to get started!
               <div class="mono" id="manifest-stat-total" style="font-size: 1.3rem; font-weight: 700; color: var(--cyan-accent);">--</div>
             </div>
             <div style="background: rgba(15, 23, 42, 0.6); padding: 12px; border-radius: var(--radius-sm); border: 1px solid var(--border-color);">
-              <div style="font-size: 0.75rem; color: var(--text-dim);">Upscaled to 1024×1024</div>
+              <div style="font-size: 0.75rem; color: var(--text-dim);">Upscaled</div>
               <div class="mono" id="manifest-stat-upscaled" style="font-size: 1.3rem; font-weight: 700; color: #fde68a;">--</div>
             </div>
             <div style="background: rgba(15, 23, 42, 0.6); padding: 12px; border-radius: var(--radius-sm); border: 1px solid var(--border-color);">
-              <div style="font-size: 0.75rem; color: var(--text-dim);">Padding Strategy (Letterbox)</div>
+              <div style="font-size: 0.75rem; color: var(--text-dim);">Fit mode</div>
               <div class="mono" id="manifest-stat-padded" style="font-size: 1.3rem; font-weight: 700; color: var(--emerald-accent);">--</div>
             </div>
             <div style="background: rgba(15, 23, 42, 0.6); padding: 12px; border-radius: var(--radius-sm); border: 1px solid var(--border-color);">
-              <div style="font-size: 0.75rem; color: var(--text-dim);">Target Canvas Resolution</div>
-              <div class="mono" style="font-size: 1.3rem; font-weight: 700; color: #a78bfa;">1024 × 1024</div>
+              <div style="font-size: 0.75rem; color: var(--text-dim);">Buckets</div>
+              <div class="mono" id="manifest-stat-buckets" style="font-size: 1.0rem; font-weight: 700; color: #a78bfa;">--</div>
             </div>
           </div>
 
@@ -530,9 +593,9 @@ Select a preset or ask me anything to get started!
         <div class="glass-panel" style="padding: 22px;">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; flex-wrap: wrap; gap: 10px;">
             <div>
-              <h2 class="panel-title" style="margin-bottom: 2px;">🏛️ Trained LoRA Models Vault (Training/output/)</h2>
+              <h2 class="panel-title" style="margin-bottom: 2px;">🏛️ Trained LoRAs (Training/output/)</h2>
               <div style="font-size: 0.8rem; color: var(--text-dim);">
-                Audited archive of all generated safetensors models with verified file sizes, training engines, and test bench shortcuts.
+                Every .safetensors in the output folder, with provenance (trained here / external), architecture and engine.
               </div>
             </div>
             <button class="btn-secondary" id="btn-refresh-vault" style="padding: 6px 12px; font-size: 0.8rem;">
@@ -573,15 +636,15 @@ Select a preset or ask me anything to get started!
           <div style="display: flex; align-items: center; gap: 14px; flex: 1; min-width: 300px; flex-wrap: wrap;">
             <!-- Base SDXL Checkpoint Selector -->
             <div style="display: flex; align-items: center; gap: 8px;">
-              <label class="form-label" style="margin: 0; white-space: nowrap;" for="test-base-ckpt-select">🏛️ Base Checkpoint:</label>
+              <label class="form-label" style="margin: 0; white-space: nowrap;" for="test-base-ckpt-select">🏛️ Base checkpoint:</label>
               <select id="test-base-ckpt-select" class="form-select mono" style="min-width: 260px; max-width: 320px;">
-                <option value="">Loading Base Checkpoints...</option>
+                <option value="">Loading checkpoints…</option>
               </select>
             </div>
 
             <!-- LoRA Model Selector -->
             <div style="display: flex; align-items: center; gap: 8px; flex: 1;">
-              <label class="form-label" style="margin: 0; white-space: nowrap;" for="eval-model-select">🎯 Trained LoRA:</label>
+              <label class="form-label" style="margin: 0; white-space: nowrap;" for="eval-model-select">🎯 LoRA:</label>
               <select id="eval-model-select" class="form-select mono" style="flex: 1; min-width: 260px;">
                 <option value="">Scanning Training/output/...</option>
               </select>
@@ -590,9 +653,9 @@ Select a preset or ask me anything to get started!
           </div>
 
           <div style="display: flex; align-items: center; gap: 12px;">
-            <span id="eval-comfy-status" class="eval-badge">ComfyUI Ready</span>
+            <span id="eval-comfy-status" class="eval-badge">ComfyUI</span>
             <button class="btn-cut" id="btn-deploy-comfyui" style="padding: 8px 16px; font-size: 0.85rem;">
-              🚀 Deploy to ComfyUI (models/loras)
+              🚀 Deploy to ComfyUI
             </button>
           </div>
         </div>
@@ -605,12 +668,8 @@ Select a preset or ask me anything to get started!
               <span>Model Architecture</span>
               <span class="mono" style="color: var(--amber-primary);">Safetensors</span>
             </div>
-            <div class="eval-stat-value mono" id="eval-stat-model-name" style="font-size: 1.15rem; word-break: break-all;">
-              BendyBot_qwen-image_lora
-            </div>
-            <div class="eval-stat-sub mono" id="eval-stat-rank-alpha">
-              Rank: 16 | Alpha: 16 (Scale: 1.0)
-            </div>
+            <div class="eval-stat-value mono" id="eval-stat-model-name" style="font-size: 1.15rem; word-break: break-all;">—</div>
+            <div class="eval-stat-sub mono" id="eval-stat-rank-alpha">No LoRA selected</div>
           </div>
 
           <!-- Card 2: Trainable Parameters & Weight Math -->
@@ -619,153 +678,120 @@ Select a preset or ask me anything to get started!
               <span>Weights & Parameter Math</span>
               <span id="eval-stat-health-badge" class="eval-badge badge-optimal">Active Gradients</span>
             </div>
-            <div class="eval-stat-value mono" id="eval-stat-params">
-              100,352 weights
-            </div>
-            <div class="eval-stat-sub mono" id="eval-stat-delta-norm">
-              ΔW Norm: 0.000056
-            </div>
+            <div class="eval-stat-value mono" id="eval-stat-params">—</div>
+            <div class="eval-stat-sub mono" id="eval-stat-delta-norm">ΔW norm: —</div>
           </div>
 
           <!-- Card 3: Loss Convergence Telemetry -->
           <div class="eval-stat-card emerald">
             <div class="eval-stat-label">
               <span>Loss Convergence</span>
-              <span class="mono" style="color: #34d399;">CONVERGED</span>
+              <span class="mono" id="eval-stat-convergence" style="color: #34d399;">—</span>
             </div>
-            <div class="eval-stat-value mono" id="eval-stat-loss-reduction" style="color: #34d399;">
-              -68.4%
-            </div>
-            <div class="eval-stat-sub mono" id="eval-stat-loss-curve">
-              0.450 ➔ 0.142 (10 epochs)
-            </div>
+            <div class="eval-stat-value mono" id="eval-stat-loss-reduction" style="color: #34d399;">—</div>
+            <div class="eval-stat-sub mono" id="eval-stat-loss-curve">No telemetry</div>
           </div>
 
           <!-- Card 4: Hardware & Deployment Profile -->
           <div class="eval-stat-card purple">
             <div class="eval-stat-label">
               <span>Compute & Deployment</span>
-              <span class="mono" style="color: #c084fc;">CUDA Active</span>
+              <span class="mono" id="eval-stat-engine" style="color: #c084fc;">—</span>
             </div>
-            <div class="eval-stat-value" id="eval-stat-hardware" style="font-size: 1.1rem;">
-              RTX 3090 (24GB VRAM)
-            </div>
-            <div class="eval-stat-sub">
-              D:\ComfyUI\ComfyUI\models\loras
-            </div>
+            <div class="eval-stat-value" id="eval-stat-hardware" style="font-size: 1.1rem;">—</div>
+            <div class="eval-stat-sub mono" id="eval-stat-comfy-path" style="word-break: break-all;">ComfyUI loras folder: not configured</div>
           </div>
         </div>
 
-        <!-- Two Column Studio: Suggested Prompts (Left) & Interactive Test Bench (Right) -->
+        <!-- Two Column: prompts (left) & test bench (right) -->
         <div class="eval-two-col">
 
-          <!-- Left: Curated Suggested Prompts Lab -->
           <div class="glass-panel" style="padding: 22px; display: flex; flex-direction: column; gap: 16px;">
-            <div style="display: flex; justify-content: space-between; align-items: center;">
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
               <div>
-                <h2 class="panel-title" style="margin-bottom: 2px;">🧪 Curated Suggested Prompts</h2>
-                <div style="font-size: 0.8rem; color: var(--text-dim);">Tailored testing formulas incorporating trigger tokens and aesthetic markers.</div>
+                <h2 class="panel-title" style="margin-bottom: 2px;">🧪 Suggested test prompts</h2>
+                <div style="font-size: 0.8rem; color: var(--text-dim);">Built from your trigger token, style notes and the most common caption words.</div>
               </div>
+              <button class="btn-secondary" id="btn-llm-prompts" style="padding: 5px 10px; font-size: 0.75rem; white-space: nowrap;" title="Ask the local Ollama LLM for 3 more ideas">🤖 More (LLM)</button>
             </div>
-
-            <!-- List of prompt cards -->
             <div class="prompts-container" id="suggested-prompts-list">
-              <div style="padding: 20px; text-align: center; color: var(--text-dim);">Loading suggested testing prompts...</div>
+              <div style="padding: 20px; text-align: center; color: var(--text-dim);">Loading…</div>
             </div>
           </div>
 
-          <!-- Right: Interactive Test Render Bench -->
           <div class="glass-panel" style="padding: 22px; display: flex; flex-direction: column; gap: 16px;">
             <div style="display: flex; justify-content: space-between; align-items: center;">
               <div>
-                <h2 class="panel-title" style="margin-bottom: 2px;">🎨 Interactive LoRA Test Bench</h2>
-                <div style="font-size: 0.8rem; color: var(--text-dim);">Synthesize preview cel frames to test character identity and lineart styling.</div>
+                <h2 class="panel-title" style="margin-bottom: 2px;">🎨 Test bench</h2>
+                <div style="font-size: 0.8rem; color: var(--text-dim);">Real diffusers inference on the selected base checkpoint. Compare the untouched base model with your LoRA on the same seed.</div>
               </div>
-              <button class="btn-secondary" id="btn-download-test-cel" style="display: none; padding: 6px 12px; font-size: 0.8rem;">
-                💾 Download Cel
-              </button>
+              <button class="btn-secondary" id="btn-download-test-cel" style="display: none; padding: 6px 12px; font-size: 0.8rem;">💾 Save image</button>
             </div>
 
-            <!-- Render Preview Viewport -->
             <div class="test-bench-viewport" id="test-bench-viewport">
               <div class="test-bench-placeholder">
                 <div class="icon">🖼️</div>
-                <h3>No Test Cel Rendered Yet</h3>
-                <p style="font-size: 0.82rem;">Select a suggested prompt on the left or type your own below, then click "Render Test Cel Frame".</p>
+                <h3>Nothing rendered yet</h3>
+                <p style="font-size: 0.82rem;">Pick a prompt on the left or write your own, then render or run a strength comparison.</p>
               </div>
             </div>
+            <div id="compare-summary" style="display: none; font-size: 0.82rem; padding: 10px 12px; border-radius: 8px; background: rgba(56,189,248,0.1); border: 1px solid rgba(56,189,248,0.35);"></div>
 
-            <!-- Controls & Prompt Form -->
             <div style="display: flex; flex-direction: column; gap: 12px;">
               <div class="form-group">
-                <label class="form-label" for="test-prompt-input">Test Positive Prompt</label>
-                <textarea id="test-prompt-input" class="form-input mono" rows="3" placeholder="Enter prompt with trigger word..."></textarea>
+                <label class="form-label" for="test-prompt-input">Prompt (include the trigger token)</label>
+                <textarea id="test-prompt-input" class="form-input mono" rows="3" placeholder="mysubject_v1, ..."></textarea>
               </div>
-
               <div class="form-group">
-                <label class="form-label" for="test-neg-prompt-input">Negative Prompt (Optional)</label>
-                <input type="text" id="test-neg-prompt-input" class="form-input mono" value="photorealistic, 3d render, modern anime, blurry, extra limbs, ugly, color" />
+                <label class="form-label" for="test-neg-prompt-input">Negative prompt</label>
+                <input type="text" id="test-neg-prompt-input" class="form-input mono" value="blurry, low quality, deformed, watermark, text" />
               </div>
 
               <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px;">
-                <!-- LoRA Scale Slider -->
                 <div class="form-group">
                   <div style="display: flex; justify-content: space-between; align-items: center;">
-                    <label class="form-label" for="test-lora-scale" style="margin: 0;">LoRA Weight (Scale):</label>
-                    <span class="range-val-badge mono" id="test-lora-scale-val" style="color: var(--amber-primary); font-weight: 700;">0.85 (Active LoRA)</span>
+                    <label class="form-label" for="test-lora-scale" style="margin: 0;">LoRA strength</label>
+                    <span class="range-val-badge mono" id="test-lora-scale-val" style="color: var(--amber-primary); font-weight: 700;">0.85</span>
                   </div>
-                  <div class="range-slider-row" style="margin-top: 6px;">
-                    <input type="range" id="test-lora-scale" min="0.0" max="1.5" step="0.05" value="0.85" />
-                  </div>
+                  <div class="range-slider-row" style="margin-top: 6px;"><input type="range" id="test-lora-scale" min="0.0" max="1.5" step="0.05" value="0.85" /></div>
                   <div style="display: flex; justify-content: space-between; font-size: 0.7rem; color: var(--text-dim); margin-top: 4px;">
-                    <span style="color: #38bdf8;">0.00: Pure Base</span>
-                    <span>0.50: Blend</span>
-                    <span style="color: #fbbf24;">1.00: Full LoRA</span>
-                    <span>1.50: Max</span>
+                    <span style="color: #38bdf8;">0 = base model</span><span style="color: #fbbf24;">1.0 = full LoRA</span><span>1.5</span>
                   </div>
                 </div>
-
-                <!-- Seed Input with Randomizer -->
                 <div class="form-group">
                   <div style="display: flex; justify-content: space-between; align-items: center;">
-                    <label class="form-label" for="test-seed-input" style="margin: 0;">Seed:</label>
-                    <button class="btn-icon" id="btn-random-seed" style="padding: 2px 6px; font-size: 0.75rem;" title="Randomize Seed">🎲</button>
+                    <label class="form-label" for="test-seed-input" style="margin: 0;">Seed</label>
+                    <button class="btn-icon" id="btn-random-seed" style="padding: 2px 6px; font-size: 0.75rem;" title="Randomize seed">🎲</button>
                   </div>
                   <input type="number" id="test-seed-input" class="form-input mono" value="42" style="margin-top: 6px;" />
+                </div>
               </div>
 
-              <!-- Aspect Ratio & Framing Selectors -->
-              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px;">
+              <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 14px;">
                 <div class="form-group">
-                  <label class="form-label" for="test-aspect-ratio" style="margin-bottom: 6px;">📐 Aspect Ratio:</label>
+                  <label class="form-label" for="test-aspect-ratio" style="margin-bottom: 6px;">Aspect</label>
                   <select id="test-aspect-ratio" class="form-select mono">
-                    <option value="1:1" selected>1:1 Square (1024×1024)</option>
-                    <option value="16:9">16:9 Landscape (1344×768)</option>
-                    <option value="9:16">9:16 Vertical Reel (768×1344)</option>
-                    <option value="2:3">2:3 Portrait (832×1216)</option>
-                    <option value="3:2">3:2 Classic Photo (1216×832)</option>
-                    <option value="4:3">4:3 Retro TV (1152×896)</option>
-                    <option value="3:4">3:4 Retro Portrait (896×1152)</option>
+                    <option value="1:1" selected>1:1</option><option value="16:9">16:9</option><option value="9:16">9:16</option>
+                    <option value="2:3">2:3</option><option value="3:2">3:2</option><option value="4:3">4:3</option><option value="3:4">3:4</option>
                   </select>
                 </div>
                 <div class="form-group">
-                  <label class="form-label" for="test-framing-mode" style="margin-bottom: 6px;">🛡️ Framing Mode:</label>
-                  <select id="test-framing-mode" class="form-select mono">
-                    <option value="pad" selected>Pad / Letterbox (No Squeeze)</option>
-                    <option value="crop">Center Crop (Fill & Crop)</option>
-                    <option value="bucket">Native Bucketing</option>
-                  </select>
+                  <label class="form-label" for="test-steps-input" style="margin-bottom: 6px;">Steps</label>
+                  <input type="number" id="test-steps-input" class="form-input mono" value="25" min="4" max="60" />
+                </div>
+                <div class="form-group">
+                  <label class="form-label" for="test-cfg-input" style="margin-bottom: 6px;">CFG</label>
+                  <input type="number" id="test-cfg-input" class="form-input mono" value="6" step="0.5" min="1" max="15" />
                 </div>
               </div>
+              <div class="form-group">
+                <label class="form-label" for="test-compare-scales" style="margin-bottom: 6px;">Comparison strengths (comma separated; 0 = base is always included)</label>
+                <input type="text" id="test-compare-scales" class="form-input mono" value="0, 0.6, 1.0" />
+              </div>
 
-              <!-- Render Actions Row: Single Render & A/B Compare -->
               <div style="display: flex; gap: 10px; margin-top: 6px;">
-                <button class="btn-cut" id="btn-render-test-cel" style="flex: 1.2; padding: 12px;">
-                  🎨 Render Test Cel Frame
-                </button>
-                <button class="btn-secondary" id="btn-compare-ab" style="flex: 1; padding: 12px; border-color: var(--amber-primary); color: #fde68a; font-weight: 600;" title="Generates 0.0 LoRA vs 1.0 LoRA side-by-side with identical seed">
-                  ⚖️ Compare 0.0 vs 1.0
-                </button>
+                <button class="btn-cut" id="btn-render-test-cel" style="flex: 1.2; padding: 12px;">🎨 Render</button>
+                <button class="btn-secondary" id="btn-compare-ab" style="flex: 1; padding: 12px; border-color: var(--amber-primary); color: #fde68a; font-weight: 600;" title="Same seed at every strength listed above, with pixel-difference metrics">⚖️ Compare base vs LoRA</button>
               </div>
             </div>
           </div>
@@ -805,11 +831,11 @@ Select a preset or ask me anything to get started!
   <div class="modal-overlay" id="new-project-modal">
     <div class="modal-card glass-panel" style="max-width: 580px;">
       <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-        <h2 style="font-size: 1.25rem; color: #fde68a;">🎬 Initialize New Studio Project</h2>
+        <h2 style="font-size: 1.25rem; color: #fde68a;">🎬 New project</h2>
         <span style="font-size: 0.75rem; color: var(--text-dim);">Geekatplay Studio</span>
       </div>
       <p style="font-size: 0.82rem; color: var(--text-muted); line-height: 1.4; margin-bottom: 12px;">
-        Sets up standard project structure with native aspect-ratio bucketing and hardware-adaptive LoRA configurations.
+        Creates the project folders and the project.json that drives extraction, captioning and training.
       </p>
 
       <!-- 1-Click Creative Preset Chips -->
@@ -820,10 +846,10 @@ Select a preset or ask me anything to get started!
         </label>
         <div class="preset-chips-row" id="modal-preset-chips" style="display: flex; flex-wrap: wrap; gap: 6px;">
           <!-- Dynamically populated or fallback presets -->
-          <button type="button" class="preset-chip active" data-preset="photoreal_portrait">👤 Photoreal</button>
+          <button type="button" class="preset-chip" data-preset="photoreal_portrait">👤 Photoreal person</button>
           <button type="button" class="preset-chip" data-preset="anime_manga">✨ Anime</button>
           <button type="button" class="preset-chip" data-preset="stylized_3d">🧸 3D Feature</button>
-          <button type="button" class="preset-chip" data-preset="vintage_cartoon">🎞️ Vintage Reel</button>
+          <button type="button" class="preset-chip" data-preset="vintage_cartoon">🎞️ Vintage animation</button>
           <button type="button" class="preset-chip" data-preset="environment_concept">🪐 Concept Art</button>
           <button type="button" class="preset-chip" data-preset="product_design">⌚ Product</button>
         </div>
@@ -832,29 +858,55 @@ Select a preset or ask me anything to get started!
       <form id="form-new-project" style="display: flex; flex-direction: column; gap: 12px;">
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
           <div class="form-group">
-            <label class="form-label" for="modal-proj-name">Project Folder Name</label>
-            <input type="text" id="modal-proj-name" class="form-input" value="Portrait_Elena" required />
+            <label class="form-label" for="modal-proj-name">Project folder name</label>
+            <input type="text" id="modal-proj-name" class="form-input" value="My_Project" required />
           </div>
           <div class="form-group">
-            <label class="form-label" for="modal-char-name">Subject / Character Name</label>
-            <input type="text" id="modal-char-name" class="form-input mono" value="Elena" placeholder="e.g. Elena, CyberBot, AstonMartin" required />
+            <label class="form-label" for="modal-char-name">Subject name</label>
+            <input type="text" id="modal-char-name" class="form-input mono" value="Subject" placeholder="e.g. Elena, RoboCat, AstonMartin" required />
+          </div>
+        </div>
+
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+          <div class="form-group">
+            <label class="form-label" for="modal-subject-type">What is being learned</label>
+            <select id="modal-subject-type" class="form-select">
+              <option value="character" selected>Character / creature</option>
+              <option value="person">Real person / likeness</option>
+              <option value="product">Product / object</option>
+              <option value="style">Art style</option>
+              <option value="environment">Environment / place</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="modal-base-resolution">Training resolution</label>
+            <select id="modal-base-resolution" class="form-select mono">
+              <option value="1024" selected>1024 (SDXL / FLUX)</option>
+              <option value="768">768</option>
+              <option value="512">512 (SD 1.5)</option>
+            </select>
           </div>
         </div>
 
         <div class="form-group">
-          <label class="form-label" for="modal-trigger-token">Unique LoRA Trigger Word</label>
-          <input type="text" id="modal-trigger-token" class="form-input mono" value="elena_portrait" placeholder="e.g. elena_portrait, cyber_style" required />
-          <div style="font-size: 0.72rem; color: var(--text-dim); margin-top: 3px;">This token will be prepended to all training captions and used during inference.</div>
+          <label class="form-label" for="modal-trigger-token">Unique trigger token</label>
+          <input type="text" id="modal-trigger-token" class="form-input mono" value="subject_v1" placeholder="e.g. elena_v1, robocat_style" required />
+          <div style="font-size: 0.72rem; color: var(--text-dim); margin-top: 3px;">Starts every caption and every prompt. Use a rare word the base model does not know.</div>
         </div>
 
         <div class="form-group">
-          <label class="form-label" for="modal-style-desc">Artistic Aesthetic & Style Description</label>
-          <input type="text" id="modal-style-desc" class="form-input" value="photorealistic human portrait, natural studio lighting, 85mm lens, sharp focus" required />
+          <label class="form-label" for="modal-subject-desc">One-line description of the subject (helps the captioner)</label>
+          <input type="text" id="modal-subject-desc" class="form-input" value="" placeholder="e.g. a woman with short red hair and freckles / a black robot cat toy" />
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="modal-style-desc">Style / medium notes (optional)</label>
+          <input type="text" id="modal-style-desc" class="form-input" value="" placeholder="e.g. photograph, natural light — or anime illustration — leave empty if mixed" />
         </div>
 
         <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 8px;">
           <button type="button" class="btn-secondary" id="btn-cancel-modal">Cancel</button>
-          <button type="submit" class="btn-primary">Create Project</button>
+          <button type="submit" class="btn-primary">Create project</button>
         </div>
       </form>
     </div>
@@ -947,7 +999,7 @@ Select a preset or ask me anything to get started!
       <div style="background: rgba(245, 158, 11, 0.08); border: 1px solid rgba(245, 158, 11, 0.3); border-radius: 8px; padding: 12px; margin-bottom: 16px;">
         <div style="font-size: 0.82rem; color: #fbbf24; font-weight: 600; margin-bottom: 4px;">🛡️ Drive Overfill Protection</div>
         <div style="font-size: 0.76rem; color: var(--text-dim); line-height: 1.4;">
-          Diffusion models are massive (20GB+ each). To prevent filling up your primary C: drive, all model downloads, HuggingFace Hub caches (<code>HF_HOME</code>), and PyTorch caches (<code>TORCH_HOME</code>) are directed exclusively into your specified Download Folder.
+          Diffusion models are large. Downloads, the HuggingFace cache (<code>HF_HOME</code>) and the PyTorch cache (<code>TORCH_HOME</code>) go to the download folder you choose here. Existing ComfyUI / A1111 model folders can be added as search paths without copying anything.
         </div>
       </div>
 
@@ -994,7 +1046,7 @@ Select a preset or ask me anything to get started!
             <span id="status-download-dir" style="font-size: 0.75rem;"></span>
           </div>
           <div style="display: flex; gap: 8px;">
-            <input type="text" id="cfg-download-dir" class="form-input mono" placeholder="e.g. D:/ComfyUI/ComfyUI/models" style="font-size: 0.82rem; flex: 1;" />
+            <input type="text" id="cfg-download-dir" class="form-input mono" placeholder="folder for downloads and HuggingFace cache" style="font-size: 0.82rem; flex: 1;" />
             <button type="button" class="btn-secondary btn-browse-folder" data-target="cfg-download-dir" style="padding: 6px 12px; font-size: 0.78rem; white-space: nowrap;">
               📁 Browse...
             </button>
@@ -1009,7 +1061,7 @@ Select a preset or ask me anything to get started!
             <span id="status-comfyui" style="font-size: 0.75rem;"></span>
           </div>
           <div style="display: flex; gap: 8px;">
-            <input type="text" id="cfg-comfyui-root" class="form-input mono" placeholder="e.g. D:/ComfyUI/ComfyUI" style="font-size: 0.82rem; flex: 1;" />
+            <input type="text" id="cfg-comfyui-root" class="form-input mono" placeholder="ComfyUI folder that contains models/ (optional)" style="font-size: 0.82rem; flex: 1;" />
             <button type="button" class="btn-secondary btn-browse-folder" data-target="cfg-comfyui-root" style="padding: 6px 12px; font-size: 0.78rem; white-space: nowrap;">
               📁 Browse...
             </button>
@@ -1023,16 +1075,28 @@ Select a preset or ask me anything to get started!
             <span id="status-kohya" style="font-size: 0.75rem;"></span>
           </div>
           <div style="display: flex; gap: 8px;">
-            <input type="text" id="cfg-kohya-root" class="form-input mono" placeholder="e.g. D:/ComfyUI/lora-training/fluxgym/sd-scripts" style="font-size: 0.82rem; flex: 1;" />
+            <input type="text" id="cfg-kohya-root" class="form-input mono" placeholder="path to kohya_ss or sd-scripts (optional, for FLUX/SD3)" style="font-size: 0.82rem; flex: 1;" />
             <button type="button" class="btn-secondary btn-browse-folder" data-target="cfg-kohya-root" style="padding: 6px 12px; font-size: 0.78rem; white-space: nowrap;">
               📁 Browse...
             </button>
           </div>
         </div>
 
+        <!-- Kohya Python -->
+        <div class="form-group">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+            <label class="form-label" for="cfg-kohya-python" style="margin-bottom: 0;">Python interpreter for kohya (its own venv)</label>
+            <span id="status-kohya-python" style="font-size: 0.75rem;"></span>
+          </div>
+          <input type="text" id="cfg-kohya-python" class="form-input mono" placeholder="auto-detected: <kohya>/venv/Scripts/python.exe — or run install_kohya.ps1" style="font-size: 0.82rem;" />
+          <small style="color: var(--text-dim); font-size: 0.74rem;">Needed only for FLUX / SD3 training. SD1.5 and SDXL use the built-in trainer in this app's own environment.</small>
+        </div>
+
+        <div id="runtime-status-box" style="font-size: 0.78rem; background: rgba(0,0,0,0.3); border: 1px solid var(--border-color); border-radius: 8px; padding: 10px 12px; color: var(--text-dim);">Trainer status: checking…</div>
+
         <!-- Ollama Host -->
         <div class="form-group">
-          <label class="form-label" for="cfg-ollama-host">Local Ollama Vision Host</label>
+          <label class="form-label" for="cfg-ollama-host">Ollama host</label>
           <input type="text" id="cfg-ollama-host" class="form-input mono" placeholder="http://localhost:11434" style="font-size: 0.82rem;" />
         </div>
       </div>

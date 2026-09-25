@@ -1,138 +1,196 @@
-// LoRA Training Pipeline Controller
+// LoRA training controller: architecture cards from capabilities, hyper-parameters, live telemetry
 const Training = {
-    selectedModel: "flux-1-dev",
+    selectedModel: null,
     pollInterval: null,
     capabilities: new Map(),
-
-    // A file's size is not evidence that it is a usable LoRA.  The API is the
-    // authority for provenance/validation; older API responses intentionally
-    // remain "unverified" instead of being promoted based on a heuristic.
-    modelTruth(model) {
-        const verified = model.verified === true || model.is_verified === true ||
-            model.is_valid_lora === true || model.is_genuine === true || model.available === true;
-        const isStub = model.is_empty === true || (model.size_mb < 0.5 && !verified);
-
-        if (verified) {
-            return {
-                unavailable: false,
-                isStub: false,
-                className: "badge-optimal",
-                text: "✓ Verified Real LoRA",
-                color: "#34d399"
-            };
-        }
-        return {
-            unavailable: true,
-            isStub: true,
-            className: "badge-warning",
-            text: "⚠️ Legacy Stub (< 1 MB)",
-            color: "#fbbf24"
-        };
-    },
+    caps: null,
+    filter: "all",
 
     init() {
-        // Model card selection
-        document.querySelectorAll(".model-card").forEach(card => {
-            card.addEventListener("click", () => {
-                const capability = this.capabilities.get(card.getAttribute("data-model-id"));
-                if (capability && capability.available === false) {
-                    showToast(capability.reason || "No compatible local trainer is available for this model.", "error");
-                    return;
-                }
-                document.querySelectorAll(".model-card").forEach(c => c.classList.remove("selected"));
-                card.classList.add("selected");
-                this.selectedModel = card.getAttribute("data-model-id");
-                this.loadModelProfile(this.selectedModel);
-            });
-        });
-
-        // Model category filters (All, Images, Video, Turbo)
         document.querySelectorAll(".model-filters button").forEach(btn => {
             btn.addEventListener("click", () => {
-                document.querySelectorAll(".model-filters button").forEach(b => {
-                    b.classList.remove("active-filter");
-                    b.style.borderColor = "var(--border-color)";
-                    b.style.background = "rgba(255, 255, 255, 0.05)";
-                });
+                document.querySelectorAll(".model-filters button").forEach(b => { b.classList.remove("active-filter"); b.style.borderColor = "var(--border-color)"; b.style.background = "rgba(255,255,255,0.05)"; });
                 btn.classList.add("active-filter");
                 btn.style.borderColor = "var(--amber-primary)";
                 btn.style.background = "rgba(245, 158, 11, 0.2)";
-
-                const filter = btn.getAttribute("data-filter");
-                document.querySelectorAll(".model-card").forEach(card => {
-                    const cat = card.getAttribute("data-category");
-                    const isTurbo = card.getAttribute("data-turbo") === "true";
-
-                    if (filter === "all") {
-                        card.style.display = "block";
-                    } else if (filter === "image") {
-                        card.style.display = cat === "image" ? "block" : "none";
-                    } else if (filter === "video") {
-                        card.style.display = cat === "video" ? "block" : "none";
-                    } else if (filter === "turbo") {
-                        card.style.display = isTurbo ? "block" : "none";
-                    }
-                });
+                this.filter = btn.getAttribute("data-filter");
+                this.renderCards();
             });
         });
-
         document.getElementById("btn-start-training")?.addEventListener("click", () => this.startTraining());
+        document.getElementById("btn-stop-training")?.addEventListener("click", () => this.stopTraining());
         document.getElementById("btn-audit-dataset")?.addEventListener("click", () => this.audit());
         document.getElementById("btn-refresh-manifest")?.addEventListener("click", () => this.loadDatasetManifest());
         document.getElementById("btn-refresh-vault")?.addEventListener("click", () => this.loadLoRAVault());
-
-        // Initial loads
+        ["train-epochs-input", "train-repeats-input", "train-batch-input", "adv-grad-accum"].forEach(id => document.getElementById(id)?.addEventListener("input", () => this.updateStepsEstimate()));
+        document.getElementById("train-backend")?.addEventListener("change", () => this.updateBackendBox());
         this.loadCapabilities();
-        this.loadDatasetManifest();
-        this.loadLoRAVault();
     },
 
     async loadCapabilities() {
         try {
-            const response = await fetch("/api/training/capabilities");
-            const data = await response.json();
-            [...(data.architectures || []), ...(data.unavailable_architectures || [])].forEach(item => this.capabilities.set(item.id, item));
-            document.querySelectorAll(".model-card").forEach(card => {
-                const capability = this.capabilities.get(card.getAttribute("data-model-id"));
-                if (capability && capability.available === false) {
-                    card.style.opacity = "0.45";
-                    card.title = capability.reason || (capability.missing_requirements || []).join(", ");
-                    card.setAttribute("aria-disabled", "true");
-                }
-            });
+            const res = await fetch("/api/training/capabilities");
+            this.caps = await res.json();
+            this.capabilities.clear();
+            (this.caps.architectures || []).forEach(a => this.capabilities.set(a.id, a));
+            if (!this.selectedModel || !this.capabilities.get(this.selectedModel)) {
+                const first = (this.caps.architectures || []).find(a => a.available) || (this.caps.architectures || [])[0];
+                this.selectedModel = first ? first.id : null;
+            }
+            this.renderCards();
+            this.onArchitectureChanged();
         } catch (error) {
             console.warn("Training capability check failed", error);
         }
     },
 
+    renderCards() {
+        const box = document.getElementById("model-cards-container");
+        if (!box || !this.caps) return;
+        const archs = (this.caps.architectures || []).filter(a => {
+            if (this.filter === "image") return a.category === "image";
+            if (this.filter === "video") return a.category === "video";
+            if (this.filter === "available") return a.available;
+            return true;
+        });
+        box.innerHTML = archs.map(a => {
+            const real = a.backends.filter(b => b.available && b.executes !== false);
+            const badge = real.length
+                ? `<span class="model-card-cat" style="color: #34d399;">✅ ${real.map(b => b.id === "builtin" ? "built-in" : b.id).join(" / ")}</span>`
+                : (a.backends.some(b => b.id === "external") ? `<span class="model-card-cat" style="color: #fbbf24;">📤 hand-off only</span>` : `<span class="model-card-cat" style="color: #f87171;">⛔ unavailable</span>`);
+            const models = a.base_models.length ? `${a.base_models.length} base model(s) found` : "no base model found";
+            return `
+                <div class="model-card ${a.id === this.selectedModel ? "selected" : ""}" data-model-id="${a.id}" style="${a.available ? "" : "opacity: 0.7;"}" title="${(a.missing_requirements || []).join("\n").replace(/"/g, "'")}">
+                    <div class="model-card-title"><span>${a.name}</span> ${badge}</div>
+                    <div class="model-card-desc">${a.description}</div>
+                    <div class="mono" style="font-size: 0.7rem; color: var(--text-dim); margin-top: 4px;">${a.category} · ${a.resolution}px · ≥${a.min_vram_gb} GB · ${models}</div>
+                </div>`;
+        }).join("") || `<div style="color: var(--text-dim); padding: 10px;">No architectures match this filter.</div>`;
+        box.querySelectorAll(".model-card").forEach(card => card.addEventListener("click", () => {
+            this.selectedModel = card.getAttribute("data-model-id");
+            this.renderCards();
+            this.onArchitectureChanged();
+        }));
+    },
+
+    onArchitectureChanged() {
+        const a = this.capabilities.get(this.selectedModel);
+        if (!a) return;
+        const sel = document.getElementById("train-base-ckpt");
+        if (sel) {
+            sel.innerHTML = `<option value="">Auto (first matching checkpoint)</option>` + a.base_models.map(m => `<option value="${m.path.replace(/"/g, "&quot;")}">${m.name} (${m.size_gb} GB${m.has_text_encoders ? "" : ", no text encoders"})</option>`).join("");
+        }
+        const backendSel = document.getElementById("train-backend");
+        if (backendSel) {
+            backendSel.innerHTML = `<option value="auto">Auto</option>` + a.backends.filter(b => b.executes !== false).map(b => `<option value="${b.id}" ${b.available ? "" : "disabled"}>${b.name}${b.available ? "" : " (unavailable)"}</option>`).join("");
+            backendSel.value = "auto";
+        }
+        const resSel = document.getElementById("train-resolution");
+        if (resSel) resSel.value = String(a.resolution === 720 ? 768 : a.resolution);
+        this.updateBackendBox();
+        this.loadModelProfile(this.selectedModel);
+    },
+
+    updateBackendBox() {
+        const a = this.capabilities.get(this.selectedModel);
+        const box = document.getElementById("backend-status-box");
+        if (!a || !box) return;
+        const lines = a.backends.map(b => `<div>${b.available ? "✅" : "⛔"} <strong>${b.name}</strong>: ${b.reason}</div>`);
+        if (this.caps?.kohya && !this.caps.kohya.available && a.backends.some(b => b.id === "kohya")) lines.push(`<div style="color: #fbbf24;">💡 ${this.caps.kohya.hint || "Set up kohya sd-scripts in Settings for this architecture."}</div>`);
+        box.innerHTML = lines.join("");
+    },
+
+    updateStepsEstimate() {
+        const el = document.getElementById("steps-estimate");
+        if (!el) return;
+        const n = parseInt(document.getElementById("stat-total-frames")?.textContent || "0", 10) || (AppState.datasetCount || 0);
+        const epochs = +document.getElementById("train-epochs-input")?.value || 1;
+        const repeats = +document.getElementById("train-repeats-input")?.value || 1;
+        const batch = +document.getElementById("train-batch-input")?.value || 1;
+        const accum = +document.getElementById("adv-grad-accum")?.value || 1;
+        const steps = Math.ceil((n * repeats) / (batch * accum)) * epochs;
+        el.textContent = n ? `≈ ${steps} optimizer steps (${n} images × ${repeats} repeats × ${epochs} epochs ÷ batch ${batch}×${accum})` : "";
+    },
+
+    async loadModelProfile(modelId) {
+        if (!AppState.projectDir || !modelId) return;
+        try {
+            const res = await fetch(`/api/training/auto_tune?project_dir=${encodeURIComponent(AppState.projectDir)}&base_model=${encodeURIComponent(modelId)}`);
+            if (!res.ok) return;
+            const p = await res.json();
+            const setVal = (id, val) => { const el = document.getElementById(id); if (el && val !== undefined && val !== null) el.value = val; };
+            setVal("train-rank-input", p.lora_rank);
+            setVal("train-alpha-input", p.lora_alpha);
+            setVal("train-lr-input", p.learning_rate);
+            setVal("train-epochs-input", p.recommended_epochs);
+            setVal("train-repeats-input", p.recommended_repeats);
+            setVal("train-batch-input", p.batch_size);
+            setVal("adv-grad-accum", p.gradient_accumulation_steps);
+            setVal("adv-precision", p.mixed_precision === "no" ? "no" : "auto");
+            const resSel = document.getElementById("train-resolution");
+            if (resSel && p.resolution) resSel.value = String(p.resolution);
+            const badge = document.getElementById("auto-tune-badge");
+            if (badge) {
+                badge.innerHTML = `⚡ <strong>Auto-tuned</strong> for ${p.device_name} (${p.vram_tier}): ${p.resolution}px, batch ${p.batch_size}×${p.gradient_accumulation_steps}, ${p.mixed_precision}, ${p.optimizer_type}, LR ${p.learning_rate}. ${p.notes || ""}`;
+                badge.style.display = "block";
+            }
+            this.updateStepsEstimate();
+        } catch (e) {
+            console.warn("Auto-tune error:", e);
+        }
+    },
+
+    async audit() {
+        if (!AppState.projectDir) return;
+        const box = document.getElementById("audit-results-box");
+        try {
+            const a = await fetch(`/api/training/audit?project_dir=${encodeURIComponent(AppState.projectDir)}`).then(r => r.json());
+            AppState.datasetCount = a.total_frames;
+            const li = (arr, color, icon) => (arr || []).map(x => `<div style="color: ${color}; margin: 2px 0; font-size: 0.8rem;">${icon} ${x}</div>`).join("");
+            if (box) box.innerHTML = `
+                <div style="display: flex; justify-content: space-between; margin-bottom: 6px;">
+                    <strong style="color: ${a.is_ready_for_training ? '#34d399' : '#fbbf24'};">${a.is_ready_for_training ? '✅ Dataset ready' : '⏳ Dataset not ready'}</strong>
+                    <span class="mono" style="font-size: 0.78rem; color: var(--text-dim);">${a.total_frames} images · ${a.captioned_frames} captioned · ${a.aspect_ratio}</span>
+                </div>${li(a.issues, '#f87171', '⛔')}${li(a.warnings, '#fbbf24', '⚠️')}${li(a.recommendations, '#94a3b8', '💡')}`;
+            this.updateStepsEstimate();
+            this.loadDatasetManifest();
+            this.loadLoRAVault();
+            if (this.selectedModel) this.loadModelProfile(this.selectedModel);
+            this.resumeIfRunning();
+        } catch (e) {
+            if (box) box.innerHTML = `<span style="color:#f87171;">Audit failed: ${e.message}</span>`;
+        }
+    },
+
+    async resumeIfRunning() {
+        try {
+            const st = await fetch(`/api/training/status?project_dir=${encodeURIComponent(AppState.projectDir)}`).then(r => r.json());
+            if (st.status === "running") this.startPollingStatus();
+        } catch (e) { /* ignore */ }
+    },
+
     async loadDatasetManifest() {
         if (!AppState.projectDir) return;
         const tbody = document.getElementById("manifest-table-tbody");
-        const statTotal = document.getElementById("manifest-stat-total");
-        const statUpscaled = document.getElementById("manifest-stat-upscaled");
-        const statPadded = document.getElementById("manifest-stat-padded");
-
         try {
-            const res = await fetch(`/api/training/manifest?project_dir=${encodeURIComponent(AppState.projectDir)}`);
-            const data = await res.json();
-
-            if (statTotal) statTotal.textContent = data.total_images || 0;
-            if (statUpscaled) statUpscaled.textContent = `${data.total_upscaled || 0} (${Math.round(((data.total_upscaled || 0) / Math.max(1, data.total_images || 1)) * 100)}%)`;
-            if (statPadded) statPadded.textContent = `${data.total_padded || 0} (${data.framing_mode || 'pad'})`;
-
-            if (tbody && data.images && data.images.length > 0) {
+            const data = await fetch(`/api/training/manifest?project_dir=${encodeURIComponent(AppState.projectDir)}`).then(r => r.json());
+            const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+            set("manifest-stat-total", data.total_images || 0);
+            set("manifest-stat-upscaled", `${data.total_upscaled || 0} (${Math.round(((data.total_upscaled || 0) / Math.max(1, data.total_images || 1)) * 100)}%)`);
+            set("manifest-stat-padded", `${data.framing_mode || "bucket"}${data.exported_at ? "" : " (preview)"}`);
+            set("manifest-stat-buckets", Object.entries(data.buckets || {}).map(([k, v]) => `${k} ×${v}`).join(", ") || `${data.target_resolution}px`);
+            if (tbody && data.images && data.images.length) {
                 tbody.innerHTML = data.images.map(img => `
                     <tr>
                         <td class="mono" style="font-weight: 600; color: #fde68a;">${img.filename}</td>
                         <td class="mono">${img.original_width} × ${img.original_height}</td>
                         <td><span class="eval-badge" style="background: rgba(56, 189, 248, 0.15); color: #38bdf8;">${img.original_aspect}</span></td>
-                        <td class="mono">${img.fitted_width} × ${img.fitted_height} (${img.framing_mode})</td>
-                        <td>${img.upscaled ? '<span style="color: #fbbf24; font-weight: 600;">Yes (Upscaled)</span>' : '<span style="color: #34d399;">Native / Down</span>'}</td>
-                        <td style="color: var(--text-dim); max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${img.caption || ''}">${img.caption || '<em>(no caption)</em>'}</td>
-                    </tr>
-                `).join("");
+                        <td class="mono">${img.fitted_width} × ${img.fitted_height}</td>
+                        <td>${img.upscaled ? '<span style="color: #fbbf24; font-weight: 600;">Yes</span>' : '<span style="color: #34d399;">No</span>'}</td>
+                        <td style="color: var(--text-dim); max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${(img.caption || '').replace(/"/g, '&quot;')}">${img.caption || '<em>(no caption)</em>'}</td>
+                    </tr>`).join("");
             } else if (tbody) {
-                tbody.innerHTML = `<tr><td colspan="6" style="text-align: center; color: var(--text-dim); padding: 14px;">No keyframes found in Keyframes_Out yet.</td></tr>`;
+                tbody.innerHTML = `<tr><td colspan="6" style="text-align: center; color: var(--text-dim); padding: 14px;">No images in Keyframes_Out yet.</td></tr>`;
             }
         } catch (e) {
             console.warn("Failed to load dataset manifest:", e);
@@ -143,41 +201,28 @@ const Training = {
         if (!AppState.projectDir) return;
         const tbody = document.getElementById("lora-vault-tbody");
         if (!tbody) return;
-
         try {
-            const res = await fetch(`/api/evaluation/models?project_dir=${encodeURIComponent(AppState.projectDir)}`);
-            const data = await res.json();
-
-            if (data.models && data.models.length > 0) {
+            const data = await fetch(`/api/evaluation/models?project_dir=${encodeURIComponent(AppState.projectDir)}`).then(r => r.json());
+            if (data.models && data.models.length) {
                 tbody.innerHTML = data.models.map(m => {
-                    const truth = this.modelTruth(m);
-                    const testButton = truth.unavailable
-                        ? `<button class="btn-vault-stub" disabled title="Legacy stub file (< 1 MB). Launch a real training run to generate full weights.">⚠️ Legacy Stub</button>`
-                        : `<button class="btn-vault-action" onclick="Evaluation.selectAndGoToBench('${m.filename}')">🧪 Test in Lab</button>`;
-
-                    const engineBadge = m.training_engine 
-                        ? `<span style="font-size: 0.76rem; color: #38bdf8; font-weight: 500;">${m.training_engine}</span>`
-                        : `<span style="font-size: 0.76rem; color: var(--text-dim);">Legacy Mock</span>`;
-
-                    const archName = m.base_model_hint || 'SDXL 1.0';
-
+                    const cls = m.verified ? (m.provenance === "verified" ? "badge-optimal" : "eval-badge") : "badge-warning";
+                    const action = m.verified
+                        ? `<button class="btn-vault-action" onclick="Evaluation.selectAndGoToBench('${m.filename}')">🧪 Test</button>`
+                        : `<button class="btn-vault-stub" disabled title="${m.status_label}">unusable</button>`;
                     return `
                         <tr>
-                            <td class="mono" style="font-weight: 600; color: ${truth.color};">${m.filename}</td>
-                            <td class="mono" style="font-weight: 700; color: ${m.size_mb >= 1 ? '#f8fafc' : 'var(--text-dim)'};">${m.size_mb > 0 ? m.size_mb + ' MB' : m.size_kb + ' KB'}</td>
-                            <td><span class="eval-badge ${truth.className}">${truth.text}</span></td>
-                            <td class="mono" style="font-weight: 500; color: #e2e8f0;">${archName}</td>
-                            <td>${engineBadge}</td>
-                            <td class="mono" style="font-size: 0.78rem;">${m.total_steps ? `${m.total_steps} steps` : 'N/A'}</td>
-                            <td style="font-size: 0.75rem; color: var(--text-dim);">${m.modified_datetime || 'Recently'}</td>
-                            <td>
-                                ${testButton}
-                            </td>
-                        </tr>
-                    `;
+                            <td class="mono" style="font-weight: 600; color: ${m.verified ? '#34d399' : '#fbbf24'};">${m.filename}</td>
+                            <td class="mono">${m.size_mb} MB</td>
+                            <td><span class="eval-badge ${cls}" title="${m.status_label}">${m.provenance === "verified" ? "✓ trained here" : (m.verified ? "valid (external)" : "⚠ unusable")}</span></td>
+                            <td class="mono" style="font-size: 0.78rem;">${m.base_model_hint || "?"}</td>
+                            <td style="font-size: 0.76rem; color: #38bdf8;">${m.training_engine || "—"}</td>
+                            <td class="mono" style="font-size: 0.78rem;">${m.total_steps ? `${m.total_steps} steps` : "—"}${m.final_loss != null ? ` / ${Number(m.final_loss).toFixed(4)}` : ""}</td>
+                            <td style="font-size: 0.75rem; color: var(--text-dim);">${m.modified_datetime || ""}</td>
+                            <td>${action}</td>
+                        </tr>`;
                 }).join("");
             } else {
-                tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; color: var(--text-dim); padding: 16px;">No trained LoRA models found in Training/output/. Launch a training run to generate real weights.</td></tr>`;
+                tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; color: var(--text-dim); padding: 16px;">No LoRA files in Training/output/ yet.</td></tr>`;
             }
         } catch (e) {
             console.warn("Failed to load LoRA vault:", e);
@@ -188,272 +233,143 @@ const Training = {
         const canvas = document.getElementById("training-loss-chart");
         if (!canvas) return;
         const ctx = canvas.getContext("2d");
-        const w = canvas.width;
-        const h = canvas.height;
-
+        const w = canvas.width, h = canvas.height;
         ctx.clearRect(0, 0, w, h);
-
         if (!lossHistory || lossHistory.length === 0) {
-            ctx.fillStyle = "#64748b";
-            ctx.font = "12px JetBrains Mono";
-            ctx.textAlign = "center";
-            ctx.fillText("Awaiting loss telemetry points...", w / 2, h / 2);
+            ctx.fillStyle = "#64748b"; ctx.font = "12px JetBrains Mono"; ctx.textAlign = "center";
+            ctx.fillText("Waiting for loss telemetry…", w / 2, h / 2);
             return;
         }
-
-        const losses = lossHistory.map(p => p.loss);
-        const minLoss = Math.min(...losses);
-        const maxLoss = Math.max(...losses);
-        const range = Math.max(0.001, maxLoss - minLoss);
-
+        // smoothed (EMA) curve on top of raw points
+        const raw = lossHistory.map(p => p.loss);
+        const ema = []; let e = raw[0];
+        raw.forEach(v => { e = 0.85 * e + 0.15 * v; ema.push(e); });
+        const minLoss = Math.min(...raw), maxLoss = Math.max(...raw), range = Math.max(0.001, maxLoss - minLoss);
         const minmaxEl = document.getElementById("loss-chart-minmax");
-        if (minmaxEl) {
-            minmaxEl.textContent = `Steps: ${lossHistory[lossHistory.length - 1].step} | Min: ${minLoss.toFixed(4)} | Max: ${maxLoss.toFixed(4)}`;
-        }
-
-        // Draw horizontal grid lines
-        ctx.strokeStyle = "rgba(255, 255, 255, 0.08)";
-        ctx.lineWidth = 1;
-        for (let i = 1; i <= 3; i++) {
-            const y = (h / 4) * i;
-            ctx.beginPath();
-            ctx.moveTo(30, y);
-            ctx.lineTo(w - 10, y);
-            ctx.stroke();
-        }
-
-        // Draw loss curve
-        const paddingLeft = 35;
-        const paddingRight = 15;
-        const paddingTop = 15;
-        const paddingBottom = 20;
-
-        const plotW = w - paddingLeft - paddingRight;
-        const plotH = h - paddingTop - paddingBottom;
-
-        ctx.beginPath();
-        lossHistory.forEach((pt, idx) => {
-            const x = paddingLeft + (idx / Math.max(1, lossHistory.length - 1)) * plotW;
-            const normY = (pt.loss - minLoss) / range;
-            const y = h - paddingBottom - normY * plotH;
-
-            if (idx === 0) ctx.moveTo(x, y);
-            else ctx.lineTo(x, y);
-        });
-
-        ctx.strokeStyle = "#38bdf8";
-        ctx.lineWidth = 2.5;
-        ctx.stroke();
-
-        // Fill area under curve
-        ctx.lineTo(paddingLeft + plotW, h - paddingBottom);
-        ctx.lineTo(paddingLeft, h - paddingBottom);
-        ctx.closePath();
-        const grad = ctx.createLinearGradient(0, paddingTop, 0, h - paddingBottom);
-        grad.addColorStop(0, "rgba(56, 189, 248, 0.35)");
-        grad.addColorStop(1, "rgba(56, 189, 248, 0.0)");
-        ctx.fillStyle = grad;
-        ctx.fill();
-
-        // Draw min/max text labels
-        ctx.fillStyle = "#94a3b8";
-        ctx.font = "10px JetBrains Mono";
-        ctx.textAlign = "right";
-        ctx.fillText(maxLoss.toFixed(2), paddingLeft - 5, paddingTop + 8);
-        ctx.fillText(minLoss.toFixed(2), paddingLeft - 5, h - paddingBottom);
+        if (minmaxEl) minmaxEl.textContent = `Steps: ${lossHistory[lossHistory.length - 1].step} | min ${minLoss.toFixed(4)} | max ${maxLoss.toFixed(4)} | EMA ${ema[ema.length - 1].toFixed(4)}`;
+        const pl = 35, pr = 15, pt = 15, pb = 20, plotW = w - pl - pr, plotH = h - pt - pb;
+        ctx.strokeStyle = "rgba(255,255,255,0.08)"; ctx.lineWidth = 1;
+        for (let i = 1; i <= 3; i++) { const y = (h / 4) * i; ctx.beginPath(); ctx.moveTo(30, y); ctx.lineTo(w - 10, y); ctx.stroke(); }
+        const xy = (i, v) => [pl + (i / Math.max(1, raw.length - 1)) * plotW, h - pb - ((v - minLoss) / range) * plotH];
+        ctx.beginPath(); raw.forEach((v, i) => { const [x, y] = xy(i, v); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+        ctx.strokeStyle = "rgba(56,189,248,0.35)"; ctx.lineWidth = 1; ctx.stroke();
+        ctx.beginPath(); ema.forEach((v, i) => { const [x, y] = xy(i, v); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+        ctx.strokeStyle = "#38bdf8"; ctx.lineWidth = 2.5; ctx.stroke();
+        ctx.fillStyle = "#94a3b8"; ctx.font = "10px JetBrains Mono"; ctx.textAlign = "right";
+        ctx.fillText(maxLoss.toFixed(2), pl - 5, pt + 8); ctx.fillText(minLoss.toFixed(2), pl - 5, h - pb);
     },
 
-    async loadModelProfile(modelId) {
-        if (!AppState.projectDir) return;
-        try {
-            const res = await fetch(`/api/training/auto_tune?project_dir=${encodeURIComponent(AppState.projectDir)}&base_model=${encodeURIComponent(modelId)}`);
-            if (!res.ok) return;
-            const params = await res.json();
-
-            const setVal = (id, val) => {
-                const el = document.getElementById(id);
-                if (el && val !== undefined) el.value = val;
-            };
-
-            setVal("train-rank-input", params.lora_rank);
-            setVal("train-alpha-input", params.lora_alpha);
-            setVal("train-lr-input", params.learning_rate);
-            setVal("train-epochs-input", params.recommended_epochs);
-            setVal("train-repeats-input", params.recommended_repeats);
-            setVal("train-batch-input", params.batch_size);
-
-            const badge = document.getElementById("auto-tune-badge");
-            if (badge) {
-                badge.innerHTML = `⚡ <strong>Hardware Auto-Tuned</strong> for ${params.device_name || 'GPU'} (${params.vram_tier}): Batch=${params.batch_size}, LR=${params.learning_rate}, ${params.target_total_steps} target steps (${params.recommended_epochs} epochs × ${params.recommended_repeats} repeats).`;
-                badge.style.display = "block";
-            }
-        } catch (e) {
-            console.warn("Auto-tune error:", e);
-        }
+    collectPayload() {
+        const v = id => document.getElementById(id)?.value;
+        const c = id => !!document.getElementById(id)?.checked;
+        return {
+            project_dir: AppState.projectDir,
+            base_model: this.selectedModel,
+            backend: v("train-backend") || "auto",
+            base_checkpoint: v("train-base-ckpt") || null,
+            lora_rank: Number(v("train-rank-input")), lora_alpha: Number(v("train-alpha-input")),
+            learning_rate: Number(v("train-lr-input")), epochs: Number(v("train-epochs-input")),
+            repeats: Number(v("train-repeats-input")), batch_size: Number(v("train-batch-input")),
+            gradient_accumulation: Number(v("adv-grad-accum") || 1), resolution: Number(v("train-resolution") || 1024),
+            mixed_precision: v("adv-precision") || "auto", optimizer: v("adv-optimizer") || "auto",
+            lr_scheduler: v("adv-scheduler") || "cosine", lr_warmup_steps: Number(v("adv-warmup") || 0),
+            train_text_encoder: c("adv-train-te"), gradient_checkpointing: c("adv-grad-ckpt"),
+            noise_offset: Number(v("adv-noise-offset") || 0), min_snr_gamma: Number(v("adv-min-snr") || 0),
+            caption_dropout: Number(v("adv-caption-dropout") || 0), shuffle_tags: c("adv-shuffle-tags"), flip_aug: c("adv-flip"),
+            network_targets: v("adv-targets") || "attn+ff", max_train_steps: Number(v("adv-max-steps") || 0),
+            save_every_n_epochs: Number(v("adv-save-every") || 0), seed: Number(v("adv-seed") || 42),
+            output_name: (v("adv-output-name") || "").trim() || null,
+            execution_mode: v("train-exec-mode"), framing_mode: v("train-framing-mode"),
+        };
     },
 
     async startTraining() {
         if (!AppState.projectDir) return showToast("Create or select a project first.", "error");
-        const capability = this.capabilities.get(this.selectedModel);
-        if (capability && capability.available === false) return showToast(capability.reason || "No matching local trainer is available.", "error");
-
-        if (window.DiagnosticsConsole) {
-            DiagnosticsConsole.clearInlineError('training-error-banner');
-            DiagnosticsConsole.clearInlineError('training-preflight-error-banner');
-        }
-
-        const value = id => document.getElementById(id)?.value;
-        const payload = {
-            project_dir: AppState.projectDir,
-            base_model: this.selectedModel,
-            lora_rank: Number(value("train-rank-input")),
-            lora_alpha: Number(value("train-alpha-input")),
-            learning_rate: Number(value("train-lr-input")),
-            epochs: Number(value("train-epochs-input")),
-            repeats: Number(value("train-repeats-input")),
-            batch_size: Number(value("train-batch-input")),
-            execution_mode: value("train-exec-mode"),
-            framing_mode: value("train-framing-mode")
-        };
+        if (!this.selectedModel) return showToast("Pick an architecture first.", "error");
+        if (window.DiagnosticsConsole) { DiagnosticsConsole.clearInlineError("training-error-banner"); DiagnosticsConsole.clearInlineError("training-preflight-error-banner"); }
+        const payload = this.collectPayload();
         const button = document.getElementById("btn-start-training");
         if (button) button.disabled = true;
-
-        let response;
+        let response, data;
         try {
-            response = await fetch("/api/training/start", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(payload)
-            });
-        } catch (netErr) {
-            if (button) button.disabled = false;
-            const netErrorObj = {
-                endpoint: "/api/training/start",
-                method: "POST",
-                status_code: 0,
-                error_type: "NetworkConnectionError",
-                message: "Network Error: Unable to connect to backend server at http://127.0.0.1:7860. The server process may have stopped or restarted.",
-                traceback: netErr.stack || String(netErr),
-                request_payload: payload,
-                suggestion: "Verify that the Python backend process is active on port 7860, or check the terminal log."
-            };
-            if (window.DiagnosticsConsole) {
-                DiagnosticsConsole.errors.unshift(netErrorObj);
-                DiagnosticsConsole.updateBadge();
-                DiagnosticsConsole.renderInlineError('training-error-banner', netErrorObj);
-                DiagnosticsConsole.renderInlineError('training-preflight-error-banner', netErrorObj);
-            }
-            showToast(netErrorObj.message, "error");
-            return;
-        }
-
-        let data;
-        try {
+            response = await fetch("/api/training/start", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
             data = await response.json();
-        } catch (jsonErr) {
-            data = { detail: "Invalid non-JSON response returned from server" };
+        } catch (err) {
+            if (button) button.disabled = false;
+            return showToast("Backend unreachable: " + err.message, "error");
         }
-
         if (!response.ok) {
             if (button) button.disabled = false;
-            let errDetail = data.detail || data;
-            let errMsg = typeof errDetail === 'string' ? errDetail : (errDetail.message || errDetail.detail || "Training preflight failed");
-            let errType = (typeof errDetail === 'object' && errDetail.error_type) ? errDetail.error_type : "TrainingPreflightError";
-            let tb = (typeof errDetail === 'object' && errDetail.traceback) ? errDetail.traceback : "";
-            let suggestion = (typeof errDetail === 'object' && errDetail.suggestion) ? errDetail.suggestion : "";
-
-            const errorRecord = {
-                endpoint: "/api/training/start",
-                method: "POST",
-                status_code: response.status,
-                error_type: errType,
-                message: errMsg,
-                traceback: tb,
-                request_payload: payload,
-                suggestion: suggestion
-            };
-
-            if (window.DiagnosticsConsole) {
-                DiagnosticsConsole.errors.unshift(errorRecord);
-                DiagnosticsConsole.updateBadge();
-                DiagnosticsConsole.renderInlineError('training-error-banner', errorRecord);
-                DiagnosticsConsole.renderInlineError('training-preflight-error-banner', errorRecord);
-            }
-            showToast(`${errType}: ${errMsg}`, "error");
-            return;
+            const d = data.detail || data;
+            const rec = { endpoint: "/api/training/start", method: "POST", status_code: response.status, error_type: d.error_type || "TrainingPreflightError",
+                          message: typeof d === "string" ? d : (d.message || d.detail || "Training preflight failed"), traceback: d.traceback || "", request_payload: payload, suggestion: d.suggestion || "" };
+            if (window.DiagnosticsConsole) { DiagnosticsConsole.errors.unshift(rec); DiagnosticsConsole.updateBadge(); DiagnosticsConsole.renderInlineError("training-preflight-error-banner", rec); }
+            return showToast(`${rec.error_type}: ${rec.message}`, "error");
         }
-
-        showToast(data.status === "validated" ? "Preflight passed; no weights were created." : "Real training started.", "success");
-        if (data.status === "started") {
+        if (data.status === "validated") {
+            showToast(`Validation passed (${data.engine}, base: ${data.dataset.exported_frames} images). No weights were created.`, "success");
+            if (button) button.disabled = false;
+            this.loadDatasetManifest();
+        } else if (data.status === "handoff") {
+            showToast(data.message, "info");
+            const log = document.getElementById("training-log-viewer");
+            if (log) log.innerHTML = `<div>› ${data.message}</div><div>› Hand-off file: ${data.handoff_file}</div>`;
+            if (button) button.disabled = false;
+            this.loadDatasetManifest();
+        } else {
+            showToast(`Training started with ${data.engine}.`, "success");
             this.startPollingStatus();
-        } else if (button) {
-            button.disabled = false;
         }
+    },
+
+    async stopTraining() {
+        if (!AppState.projectDir) return;
+        await fetch("/api/training/stop", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ project_dir: AppState.projectDir }) });
+        showToast("Stop requested.", "info");
+    },
+
+    fmtEta(sec) {
+        if (sec == null) return "";
+        const m = Math.floor(sec / 60), s = Math.round(sec % 60);
+        return m ? `${m}m ${s}s` : `${s}s`;
     },
 
     startPollingStatus() {
         if (this.pollInterval) clearInterval(this.pollInterval);
-
         const logViewer = document.getElementById("training-log-viewer");
         const progressBar = document.getElementById("training-progress-fill");
         const statusText = document.getElementById("training-status-text");
         const lossText = document.getElementById("training-loss-text");
-
+        const etaText = document.getElementById("training-eta-text");
+        const stopBtn = document.getElementById("btn-stop-training");
+        const startBtn = document.getElementById("btn-start-training");
+        if (stopBtn) stopBtn.style.display = "inline-block";
+        if (startBtn) startBtn.disabled = true;
         this.pollInterval = setInterval(async () => {
             if (!AppState.projectDir) return;
-
             try {
-                const res = await fetch(`/api/training/status?project_dir=${encodeURIComponent(AppState.projectDir)}`);
-                const data = await res.json();
-
-                if (progressBar) progressBar.style.width = `${data.progress_percent}%`;
-                if (statusText) statusText.textContent = `Status: ${data.status.toUpperCase()} (${data.current_step}/${data.total_steps})`;
-                const telemetryVerified = data.telemetry_verified === true || data.metrics_verified === true;
-                if (lossText) lossText.textContent = telemetryVerified
-                    ? `Current Loss: ${data.current_loss ?? "N/A"}`
-                    : "Current Loss: telemetry not verified";
-
-                if (telemetryVerified && data.loss_history) {
-                    this.drawLossChart(data.loss_history);
-                } else if (!telemetryVerified) {
-                    this.drawLossChart([]);
-                }
-
-                if (logViewer && data.log) {
-                    logViewer.innerHTML = data.log.map(l => `<div>› ${l}</div>`).join("");
-                    logViewer.scrollTop = logViewer.scrollHeight;
-                }
-
-                if (data.status === "completed" || data.status === "failed") {
+                const data = await fetch(`/api/training/status?project_dir=${encodeURIComponent(AppState.projectDir)}`).then(r => r.json());
+                if (progressBar) progressBar.style.width = `${data.progress_percent || 0}%`;
+                if (statusText) statusText.textContent = `Status: ${String(data.status).toUpperCase()} · ${data.phase || ""} (${data.current_step}/${data.total_steps})`;
+                if (lossText) lossText.textContent = data.current_loss != null ? `Loss: ${Number(data.current_loss).toFixed(4)}` : "Loss: —";
+                if (etaText) etaText.textContent = data.status === "running" ? `elapsed ${this.fmtEta(data.elapsed_seconds)}${data.eta_seconds != null ? ` · ETA ${this.fmtEta(data.eta_seconds)}` : ""}` : "";
+                this.drawLossChart(data.loss_history || []);
+                if (logViewer && data.log) { logViewer.innerHTML = data.log.slice(-200).map(l => `<div>› ${l.replace(/</g, "&lt;")}</div>`).join(""); logViewer.scrollTop = logViewer.scrollHeight; }
+                if (["completed", "failed", "stopped", "validated", "handoff"].includes(data.status)) {
                     clearInterval(this.pollInterval);
-                    const btn = document.getElementById("btn-start-training");
-                    if (btn) {
-                        btn.disabled = false;
-                        btn.innerHTML = "<span>🚀 Launch LoRA Training Run</span>";
-                    }
+                    this.pollInterval = null;
+                    if (stopBtn) stopBtn.style.display = "none";
+                    if (startBtn) startBtn.disabled = false;
                     if (data.status === "completed") {
-                        showToast(data.artifact_verified === true || data.output_verified === true
-                            ? "Training completed and the output artifact was verified."
-                            : "Training completed, but output verification is still required.",
-                            data.artifact_verified === true || data.output_verified === true ? "success" : "error");
+                        showToast(`Training completed: ${data.output_file ? data.output_file.split(/[\\/]/).pop() : "LoRA"} verified (${data.verification?.adapter_pairs || "?"} modules).`, "success");
                         this.loadLoRAVault();
-                        this.loadDatasetManifest();
-                    } else {
-                        const failRecord = {
-                            endpoint: `/api/training/status?project_dir=${encodeURIComponent(AppState.projectDir)}`,
-                            method: "GET",
-                            status_code: 200,
-                            error_type: "TrainingExecutionError",
-                            message: data.error || "Training run encountered an execution error.",
-                            traceback: (data.log || []).slice(-20).join("\n"),
-                            suggestion: "Review the training log stream above or click 'Copy Diagnostic Report' for full context."
-                        };
-                        if (window.DiagnosticsConsole) {
-                            DiagnosticsConsole.errors.unshift(failRecord);
-                            DiagnosticsConsole.updateBadge();
-                            DiagnosticsConsole.renderInlineError('training-error-banner', failRecord);
-                        }
-                        showToast("LoRA Training Run encountered an issue. See Diagnostics Console for details.", "error");
+                        if (window.Evaluation) window.Evaluation.load();
+                    } else if (data.status === "failed") {
+                        const rec = { endpoint: "/api/training/status", method: "GET", status_code: 200, error_type: "TrainingExecutionError", message: data.error || "Training failed.", traceback: (data.log || []).slice(-25).join("\n"), suggestion: "Read the trainer log above; out-of-memory → lower resolution/batch or enable gradient checkpointing." };
+                        if (window.DiagnosticsConsole) { DiagnosticsConsole.errors.unshift(rec); DiagnosticsConsole.updateBadge(); DiagnosticsConsole.renderInlineError("training-error-banner", rec); }
+                        showToast("Training failed: " + (data.error || "see log"), "error");
+                    } else if (data.status === "stopped") {
+                        showToast("Training stopped.", "info");
                     }
                 }
             } catch (e) {

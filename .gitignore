@@ -92,3 +92,12 @@ test_*.safetensors
 # Logs
 *.log
 logs/
+
+# Optional kohya environment created by install_kohya.ps1 / install_kohya.sh
+external/
+
+# Default local model folder (when no ComfyUI folder is configured)
+models/
+
+# Local launch config for the desktop app preview
+.claude/launch.json

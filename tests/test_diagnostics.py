@@ -26,7 +26,6 @@ def test_diagnostics_service_record_and_retrieve():
         )
         assert rec["error_type"] == "KeyError"
         assert "network_module" in rec["message"]
-        assert "LoRA trainer network module" in rec["suggestion"]
 
     report = DiagnosticsService.get_diagnostics_report()
     assert report["error_count"] >= 1

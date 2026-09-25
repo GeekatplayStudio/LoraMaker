@@ -1,117 +1,113 @@
-from typing import Optional, Dict, Any
-from fastapi import APIRouter, HTTPException, Query, Body
+from typing import Any, Dict, Optional
+
+from fastapi import APIRouter, Body, HTTPException, Query
 from pydantic import BaseModel
+
 from app.agents.trainer_agent import TrainerAgent
 from app.services.training_service import TrainingService
 
 router = APIRouter(prefix="/api/training", tags=["Training"])
 
+
 class StartTrainingRequest(BaseModel):
     project_dir: str
-    base_model: str = "flux-1-dev"
+    base_model: str = "sdxl-1.0"
+    backend: str = "auto"  # auto | builtin | kohya | external
+    base_checkpoint: Optional[str] = None
     lora_rank: int = 16
     lora_alpha: int = 16
-    epochs: int = 5
+    epochs: int = 10
     repeats: int = 10
     batch_size: int = 1
+    gradient_accumulation: int = 1
     learning_rate: float = 1e-4
+    resolution: Optional[int] = None
+    mixed_precision: str = "auto"
+    optimizer: str = "auto"
+    lr_scheduler: str = "cosine"
+    lr_warmup_steps: int = 0
+    train_text_encoder: bool = False
+    gradient_checkpointing: bool = True
+    noise_offset: float = 0.0
+    min_snr_gamma: float = 0.0
+    caption_dropout: float = 0.0
+    shuffle_tags: bool = False
+    flip_aug: bool = False
+    network_targets: str = "attn+ff"
+    max_train_steps: int = 0
+    save_every_n_epochs: int = 0
+    seed: int = 42
+    output_name: Optional[str] = None
+    vae_path: Optional[str] = None
     execution_mode: str = "real_gpu"
     framing_mode: str = "bucket"
+    class_token: str = ""
+
 
 @router.get("/capabilities")
-def get_training_capabilities():
-    """Return only locally verified trainer/model combinations."""
-    return TrainingService.get_training_capabilities()
+def get_training_capabilities(include_models: bool = Query(True)):
+    """Locally verified trainer/architecture combinations plus discovered base checkpoints."""
+    return TrainingService.get_training_capabilities(include_models=include_models)
+
 
 @router.get("/audit")
 def audit_dataset(project_dir: str = Query(...)):
-    """Audits dataset readiness for LoRA training."""
     try:
         return TrainerAgent.audit_dataset_readiness(project_dir)
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
 
 @router.get("/auto_tune")
-def get_auto_tune(
-    project_dir: str = Query(...),
-    base_model: str = Query("sdxl-1.0")
-):
-    """Calculates hardware-optimized training hyperparameters adapted to GPU VRAM and dataset size."""
-    from app.services.hardware_service import HardwareService
+def get_auto_tune(project_dir: str = Query(...), base_model: str = Query("sdxl-1.0")):
     from app.services.dataset_service import DatasetService
-    ds = DatasetService.get_project_dataset(project_dir)
-    return HardwareService.get_auto_tuned_params(
-        base_model=base_model,
-        dataset_frame_count=max(2, ds.get("total_count", 20))
-    )
+    from app.services.hardware_service import HardwareService
+
+    ds = DatasetService.get_project_dataset(project_dir, include_dims=False)
+    return HardwareService.get_auto_tuned_params(base_model=base_model, dataset_frame_count=max(2, ds.get("total_count", 20)))
+
 
 @router.get("/profile")
-def get_training_profile(base_model_id: str = Query("flux-1-dev")):
-    """Returns recommended training parameters for model architecture."""
+def get_training_profile(base_model_id: str = Query("sdxl-1.0")):
     return TrainerAgent.get_training_profile(base_model_id)
+
 
 @router.post("/start")
 def start_training(req: StartTrainingRequest):
-    """Starts LoRA training pipeline for project."""
     try:
-        return TrainingService.start_training_pipeline(
-            project_dir=req.project_dir,
-            base_model=req.base_model,
-            lora_rank=req.lora_rank,
-            lora_alpha=req.lora_alpha,
-            epochs=req.epochs,
-            repeats=req.repeats,
-            batch_size=req.batch_size,
-            learning_rate=req.learning_rate,
-            execution_mode=req.execution_mode,
-            framing_mode=req.framing_mode
-        )
-
-    except Exception as e:
+        return TrainingService.start_training_pipeline(**req.model_dump())
+    except Exception as exc:
         import traceback
+
         from app.services.diagnostics_service import DiagnosticsService
+
         tb = traceback.format_exc()
         payload = req.model_dump()
-        rec = DiagnosticsService.record_error(
-            endpoint="/api/training/start",
-            method="POST",
-            error=e,
-            traceback_str=tb,
-            payload=payload,
-            status_code=400,
-        )
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "message": str(e),
-                "error_type": type(e).__name__,
-                "detail": f"{type(e).__name__}: {str(e)}",
-                "traceback": tb,
-                "endpoint": "/api/training/start",
-                "request_payload": payload,
-                "suggestion": rec.get("suggestion", "Check server logs or diagnostics report."),
-            }
-        )
+        rec = DiagnosticsService.record_error(endpoint="/api/training/start", method="POST", error=exc, traceback_str=tb, payload=payload, status_code=400)
+        raise HTTPException(status_code=400, detail={
+            "message": str(exc), "error_type": type(exc).__name__, "detail": f"{type(exc).__name__}: {exc}", "traceback": tb,
+            "endpoint": "/api/training/start", "request_payload": payload, "suggestion": rec.get("suggestion", "Check the diagnostics console."),
+        })
+
 
 @router.get("/status")
 def get_training_status(project_dir: str = Query(...)):
-    """Retrieves live training job status and loss metrics."""
     return TrainingService.get_job_status(project_dir)
+
 
 @router.post("/stop")
 def stop_training(payload: Dict[str, Any] = Body(...)):
-    """Stops an active training job cleanly."""
     project_dir = payload.get("project_dir")
     if not project_dir:
         raise HTTPException(status_code=400, detail="project_dir is required")
     return TrainingService.stop_training(project_dir)
 
+
 @router.get("/manifest")
-def get_dataset_manifest(project_dir: str = Query(..., description="Project directory path")):
-    """Returns dataset preprocessing manifest showing upscaling, aspect ratio, and captions."""
+def get_dataset_manifest(project_dir: str = Query(...)):
     from app.services.dataset_service import DatasetService
+
     try:
         return DatasetService.get_dataset_manifest(project_dir)
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
