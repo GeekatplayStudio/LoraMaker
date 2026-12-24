@@ -68,3 +68,18 @@ def test_caption_file_handling(temp_project_dir):
     txt_path = VisionService.save_caption_file(str(test_img), "tok, smiling")
     assert txt_path.name == "test_frame.txt"
     assert VisionService.read_caption_file(str(test_img)) == "tok, smiling"
+
+
+def test_generate_caption_rejects_empty_model_answer(temp_project_dir, monkeypatch):
+    """A model that answers with nothing (or just the trigger) must not produce a caption file."""
+    img = Path(temp_project_dir) / "frame.png"
+    img.write_bytes(b"dummy")
+
+    class EmptyClient:
+        def generate(self, *a, **k):
+            return {"response": "   "}
+
+    monkeypatch.setattr(VisionService, "_client", classmethod(lambda cls, timeout=None: EmptyClient()))
+    res = VisionService.generate_caption(str(img), "tok_v1", model_name="fake-vl")
+    assert res["success"] is False and "empty" in res["error"]
+    assert not img.with_suffix(".txt").exists()

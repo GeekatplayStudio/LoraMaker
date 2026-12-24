@@ -45,9 +45,11 @@ class StartTrainingRequest(BaseModel):
 
 
 @router.get("/capabilities")
-def get_training_capabilities(include_models: bool = Query(True)):
-    """Locally verified trainer/architecture combinations plus discovered base checkpoints."""
-    return TrainingService.get_training_capabilities(include_models=include_models)
+def get_training_capabilities(include_models: bool = Query(True), wait: bool = Query(False)):
+    """Locally verified trainer/architecture combinations plus discovered base checkpoints.
+
+    Answers immediately; while ``checking`` is true an environment check is still running and the page polls again."""
+    return TrainingService.get_training_capabilities(include_models=include_models, wait=wait)
 
 
 @router.get("/audit")

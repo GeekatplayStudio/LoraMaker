@@ -41,7 +41,7 @@ const Gallery = {
         if (!frames || frames.length === 0) {
             this.gridEl.innerHTML = `
                 <div style="grid-column: 1 / -1; padding: 60px; text-align: center; color: var(--text-dim);" class="glass-panel">
-                    <p style="font-size: 2.2rem; margin-bottom: 12px;">🗃️</p>
+                    <p style="font-size: 2.2rem; margin-bottom: 12px;"></p>
                     <h3>No images yet</h3>
                     <p style="margin-top: 6px; font-size: 0.9rem;">Go to <strong>Video & Frames</strong>: load a video and auto-extract frames, cut frames by hand, or import an image folder.</p>
                 </div>`;
@@ -69,10 +69,10 @@ const Gallery = {
                 </div>
                 <div class="card-actions">
                     <div style="display: flex; gap: 8px;">
-                        <button class="btn-primary" style="padding: 6px 12px; font-size: 0.8rem;" onclick="Gallery.saveCaption('${enc}', '${safeId}')">💾 Save</button>
-                        <button class="btn-secondary" style="padding: 6px 12px; font-size: 0.8rem;" onclick="Gallery.recaption('${enc}')">✨ Caption</button>
+                        <button class="btn-primary" style="padding: 6px 12px; font-size: 0.8rem;" onclick="Gallery.saveCaption('${enc}', '${safeId}')">Save</button>
+                        <button class="btn-secondary" style="padding: 6px 12px; font-size: 0.8rem;" onclick="Gallery.recaption('${enc}')">Caption</button>
                     </div>
-                    <button class="btn-secondary" style="padding: 6px 10px; font-size: 0.8rem; color: var(--rose-accent);" onclick="Gallery.deleteFrame('${enc}')" title="Delete image and caption">🗑️</button>
+                    <button class="btn-secondary" style="padding: 6px 10px; font-size: 0.8rem; color: var(--rose-accent);" onclick="Gallery.deleteFrame('${enc}')" title="Delete image and caption">Delete</button>
                 </div>`;
             this.gridEl.appendChild(card);
         });
@@ -187,10 +187,10 @@ const Gallery = {
             const dist = Object.entries(a.aspect_distribution || {}).map(([k, v]) => `${k}: ${v}`).join(", ");
             if (box) box.innerHTML = `
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-                    <strong style="color: ${a.is_ready_for_training ? '#34d399' : '#fbbf24'};">${a.is_ready_for_training ? '✅ Ready to train' : '⏳ Not ready yet'}</strong>
+                    <strong style="color: ${a.is_ready_for_training ? '#34d399' : '#fbbf24'};">${a.is_ready_for_training ? ' Ready to train' : ' Not ready yet'}</strong>
                     <span class="mono" style="color: var(--text-dim); font-size: 0.78rem;">${a.total_frames} images · ${a.captioned_frames} captioned · ${a.aspect_ratio} (${dist})</span>
                 </div>
-                ${li(a.issues || [], '#f87171', '⛔')}${li(a.warnings || [], '#fbbf24', '⚠️')}${li(a.recommendations || [], '#94a3b8', '💡')}`;
+                ${li(a.issues || [], '#f87171', '')}${li(a.warnings || [], '#fbbf24', '')}${li(a.recommendations || [], '#94a3b8', '')}`;
         } catch (e) {
             if (box) box.innerHTML = `<span style="color:#f87171;">Audit failed: ${e.message}</span>`;
         }

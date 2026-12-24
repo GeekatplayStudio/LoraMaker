@@ -23,7 +23,7 @@ fi
 if [ "$(uname -s)" = "Darwin" ]; then
   "$VENV/bin/python" -m pip install torch torchvision
 else
-  "$VENV/bin/python" -m pip install torch torchvision --index-url "${TORCH_INDEX:-https://download.pytorch.org/whl/cu124}"
+  "$VENV/bin/python" -m pip install torch torchvision --index-url "${TORCH_INDEX:-https://download.pytorch.org/whl/cu126}"
 fi
 ( cd "$SCRIPTS" && "$VENV/bin/python" -m pip install -r requirements.txt && "$VENV/bin/python" -m pip install bitsandbytes prodigyopt lion-pytorch || true )
 ( cd "$SCRIPTS" && "$VENV/bin/python" -c "import torch, toml, voluptuous, imagesize, library.train_util; print('[OK] kohya importable | torch', torch.__version__, '| CUDA', torch.cuda.is_available())" )

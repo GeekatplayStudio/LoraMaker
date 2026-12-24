@@ -140,7 +140,7 @@ const Scrubber = {
         this.updatePlayButton();
     },
 
-    updatePlayButton() { if (this.playBtnEl) this.playBtnEl.innerHTML = AppState.isPlaying ? "⏸" : "▶"; },
+    updatePlayButton() { if (this.playBtnEl) this.playBtnEl.innerHTML = AppState.isPlaying ? "II" : "▶"; },
 
     updateReadouts(frame, seconds) {
         const pad = (n, len = 4) => String(n).padStart(len, "0");
@@ -168,7 +168,7 @@ const Scrubber = {
         if (!AppState.projectDir) return showToast("Select or create a project first.", "error");
         const btn = document.getElementById("btn-cut-frame");
         const orig = btn.innerHTML;
-        btn.innerHTML = "<span>⏳ Extracting…</span>";
+        btn.innerHTML = "<span>Extracting…</span>";
         btn.disabled = true;
         try {
             const opts = this.extractionOptions();

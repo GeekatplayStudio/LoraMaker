@@ -6,6 +6,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
+from app.core.paths import MEDIA_TYPES, PathNotAllowed, ensure_allowed_file, safe_filename
 from app.services.dataset_service import DatasetService, FRAMING_MODES
 from app.services.job_service import JobService
 from app.services.video_service import VIDEO_EXTS, VideoService
@@ -65,11 +66,13 @@ def list_videos(project_dir: str = Query(...)):
 
 @router.get("/stream")
 def stream_video(video_path: str = Query(...)):
-    p = Path(video_path)
-    if not p.exists() or not p.is_file() or p.suffix.lower() not in VIDEO_EXTS:
+    try:
+        p = ensure_allowed_file(video_path, VIDEO_EXTS)
+    except PathNotAllowed as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except FileNotFoundError:
         raise HTTPException(status_code=404, detail="Video file not found")
-    media = {".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime", ".mkv": "video/x-matroska", ".avi": "video/x-msvideo", ".m4v": "video/mp4"}.get(p.suffix.lower(), "video/mp4")
-    return FileResponse(p, media_type=media, filename=p.name)
+    return FileResponse(p, media_type=MEDIA_TYPES.get(p.suffix.lower(), "video/mp4"), filename=p.name)
 
 
 @router.get("/frame")
@@ -157,11 +160,16 @@ def job_cancel(job_id: str = Query(...)):
 
 
 @router.post("/upload")
-async def upload_video(project_dir: str = Form(...), file: UploadFile = File(...)):
-    p_dir = Path(project_dir)
+def upload_video(project_dir: str = Form(...), file: UploadFile = File(...)):
+    # not async on purpose: FastAPI then copies multi-gigabyte files in a worker thread instead of freezing the whole app
+    p_dir = Path(project_dir).expanduser().resolve()
+    if not (p_dir / "project.json").is_file():
+        raise HTTPException(status_code=400, detail="project_dir is not a studio project (project.json missing).")
+    safe_name = safe_filename(file.filename or "", default="upload.mp4")
+    if Path(safe_name).suffix.lower() not in VIDEO_EXTS:
+        raise HTTPException(status_code=400, detail=f"Unsupported video type '{Path(safe_name).suffix}'.")
     input_video_dir = p_dir / "Input_Video"
     input_video_dir.mkdir(parents=True, exist_ok=True)
-    safe_name = Path(file.filename or "upload.mp4").name
     target_path = input_video_dir / safe_name
     with open(target_path, "wb") as buffer:
         shutil.copyfileobj(file.file, buffer)

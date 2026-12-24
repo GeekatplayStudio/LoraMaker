@@ -1,8 +1,6 @@
 import logging
 from typing import Any, Dict, List, Optional
 
-import ollama
-
 from app.core.config import settings
 from app.agents.story_agent import StoryAgent
 from app.agents.trainer_agent import TrainerAgent
@@ -10,7 +8,7 @@ from app.agents.video_agent import VideoAgent
 from app.agents.visual_agent import VisualAgent
 from app.services.dataset_service import DatasetService
 from app.services.training_service import TrainingService
-from app.services.vision_service import VisionService
+from app.services.vision_service import VisionService, ollama_client
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +27,7 @@ class SupervisorAgent:
         local_ollama = VisionService.list_installed_models()
         best_vision = VisionService.get_best_vision_model()
         hw = HardwareService.get_hardware_profile()
-        capabilities = TrainingService.get_training_capabilities(include_models=True)
+        capabilities = TrainingService.get_training_capabilities(include_models=True, wait=False)
         available_ids = {item["id"] for item in capabilities["architectures"] if item["available"]}
         available_models = [item for item in settings.SUPPORTED_LORA_ARCHITECTURES if item["id"] in available_ids]
         image_pref = ["flux-1-dev", "sdxl-1.0", "sd-1.5", "sd3-medium"]
@@ -79,6 +77,8 @@ class SupervisorAgent:
                 real = [b for b in a["backends"] if b["available"] and b.get("executes", True)]
                 if real:
                     lines.append(f"- ✅ **{a['name']}** via {', '.join(b['name'] for b in real)} — {len(a['base_models'])} base checkpoint(s) found")
+                elif a.get("checking"):
+                    lines.append(f"- ⏳ {a['name']}: trainer environment is still being checked, ask again in a moment")
                 else:
                     why = a["missing_requirements"][0] if a["missing_requirements"] else "no executable backend"
                     lines.append(f"- ⛔ {a['name']}: {why}")
@@ -127,7 +127,7 @@ class SupervisorAgent:
         llm = VisionService.get_best_llm_model()
         if llm:
             try:
-                client = ollama.Client(host=settings.OLLAMA_HOST, timeout=60)
+                client = ollama_client(timeout=60)
                 messages = [{"role": "system", "content": SUPERVISOR_SYSTEM_PROMPT}]
                 for h in (history or [])[-8:]:
                     if h.get("role") in ("user", "assistant") and h.get("content"):

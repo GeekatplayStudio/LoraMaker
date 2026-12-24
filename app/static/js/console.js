@@ -151,7 +151,7 @@ const DiagnosticsConsole = {
         if (!this.errors || this.errors.length === 0) {
             container.innerHTML = `
                 <div style="text-align: center; padding: 40px; color: var(--text-dim);">
-                    <div style="font-size: 2.2rem; margin-bottom: 8px;">✨</div>
+                    <div style="font-size: 2.2rem; margin-bottom: 8px;"></div>
                     <div style="font-size: 1rem; font-weight: 600; color: #34d399;">No Errors Recorded</div>
                     <div style="font-size: 0.8rem; margin-top: 4px;">System operations, endpoints, and training preflights are running cleanly.</div>
                 </div>
@@ -180,8 +180,8 @@ const DiagnosticsConsole = {
                         </div>
                         <div style="display: flex; gap: 6px;">
                             <button class="btn-ghost" style="padding: 3px 8px; font-size: 0.75rem;" onclick="DiagnosticsConsole.copyErrorItem(${idx})" title="Copy this specific error to clipboard">
-                                📋 Copy
-                            </button>
+                                 Copy
+</button>
                         </div>
                     </div>
                     
@@ -191,7 +191,7 @@ const DiagnosticsConsole = {
 
                     ${suggestion ? `
                         <div class="diag-error-suggestion">
-                            💡 <strong>Actionable Suggestion:</strong> ${this.escapeHtml(suggestion)}
+                             <strong>Actionable Suggestion:</strong> ${this.escapeHtml(suggestion)}
                         </div>
                     ` : ''}
 
@@ -199,7 +199,7 @@ const DiagnosticsConsole = {
                         ${traceback ? `
                             <details style="flex: 1;">
                                 <summary style="font-size: 0.78rem; cursor: pointer; color: var(--cyan-accent); font-weight: 600;">
-                                    📜 View Python Stack Trace / Traceback
+                                     View Python Stack Trace / Traceback
                                 </summary>
                                 <pre class="diag-traceback mono">${this.escapeHtml(traceback)}</pre>
                             </details>
@@ -208,7 +208,7 @@ const DiagnosticsConsole = {
                         ${payloadStr ? `
                             <details style="flex: 1;">
                                 <summary style="font-size: 0.78rem; cursor: pointer; color: #a78bfa; font-weight: 600;">
-                                    📦 View Request Payload
+                                     View Request Payload
                                 </summary>
                                 <pre class="diag-traceback mono">${this.escapeHtml(payloadStr)}</pre>
                             </details>
@@ -259,7 +259,7 @@ const DiagnosticsConsole = {
             <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px;">
                 <!-- Card 1: Hardware & Compute -->
                 <div class="glass-panel" style="padding: 16px;">
-                    <h3 style="font-size: 0.9rem; color: #fde68a; margin-bottom: 8px;">🎮 Compute & GPU Hardware</h3>
+                    <h3 style="font-size: 0.9rem; color: #fde68a; margin-bottom: 8px;">Compute & GPU Hardware</h3>
                     <div style="font-size: 0.8rem; line-height: 1.6;">
                         <div><strong>Device:</strong> <span class="mono">${hw.device_name || 'CPU Only'}</span></div>
                         <div><strong>CUDA Available:</strong> <span style="color: ${hw.cuda_available ? '#34d399' : '#ef4444'}; font-weight: 600;">${hw.cuda_available ? 'Yes (Active)' : 'No'}</span></div>
@@ -269,7 +269,7 @@ const DiagnosticsConsole = {
 
                 <!-- Card 2: Runtime Environment -->
                 <div class="glass-panel" style="padding: 16px;">
-                    <h3 style="font-size: 0.9rem; color: var(--cyan-accent); margin-bottom: 8px;">🐍 Python & AI Packages</h3>
+                    <h3 style="font-size: 0.9rem; color: var(--cyan-accent); margin-bottom: 8px;">Python & AI Packages</h3>
                     <div style="font-size: 0.8rem; line-height: 1.6;">
                         <div><strong>Python:</strong> <span class="mono">${env.python || 'Unknown'} (${env.os || ''})</span></div>
                         <div><strong>PyTorch:</strong> <span class="mono">${env.torch || 'Not installed'}</span></div>
@@ -281,7 +281,7 @@ const DiagnosticsConsole = {
 
                 <!-- Card 3: Storage & Model Folders -->
                 <div class="glass-panel" style="padding: 16px; grid-column: 1 / -1;">
-                    <h3 style="font-size: 0.9rem; color: #a78bfa; margin-bottom: 8px;">💾 Storage Locations & Model Roots</h3>
+                    <h3 style="font-size: 0.9rem; color: #a78bfa; margin-bottom: 8px;">Storage Locations & Model Roots</h3>
                     <div style="font-size: 0.8rem; line-height: 1.6;">
                         <div><strong>Primary Models Directory:</strong> <code class="mono" style="color: #fde68a;">${st.models_dir || 'Not set'}</code></div>
                         <div><strong>Safe Download Directory:</strong> <code class="mono" style="color: #34d399;">${st.download_dir || 'Not set'}</code></div>
@@ -316,13 +316,13 @@ const DiagnosticsConsole = {
         const activeProj = window.AppState?.projectDir || 'None selected';
         const timestamp = new Date().toISOString();
 
-        let report = `### 🛠️ Geekatplay LoRA Maker - System Diagnostic Report\n\n`;
+        let report = `###  Geekatplay LoRA Maker - System Diagnostic Report\n\n`;
         report += `- **Report Timestamp:** ${timestamp}\n`;
         report += `- **Studio:** ${d.studio || 'Geekatplay Studio - Vladimir Chopine'}\n`;
         report += `- **App Version:** ${d.version || '1.0.0'}\n`;
         report += `- **Active Project:** \`${activeProj}\`\n\n`;
 
-        report += `#### 🎮 Hardware & Compute Specs\n`;
+        report += `####  Hardware & Compute Specs\n`;
         report += `- **GPU Device:** ${hw.device_name || 'CPU'}\n`;
         report += `- **CUDA Available:** ${hw.cuda_available ? 'Yes' : 'No'}\n`;
         report += `- **VRAM Tier:** ${hw.total_vram_gb || 0} GB (${hw.tier_name || 'Standard'})\n`;
@@ -332,14 +332,14 @@ const DiagnosticsConsole = {
         report += `- **Transformers:** ${env.transformers || 'N/A'}\n`;
         report += `- **Safetensors:** ${env.safetensors || 'N/A'}\n\n`;
 
-        report += `#### 💾 Storage & Configured Model Directories\n`;
+        report += `####  Storage & Configured Model Directories\n`;
         report += `- **Primary Models Dir:** \`${st.models_dir || 'N/A'}\`\n`;
         report += `- **Safe Download Dir:** \`${st.download_dir || 'N/A'}\`\n`;
         if (st.extra_model_paths && st.extra_model_paths.length > 0) {
             report += `- **Extra Model Paths:**\n` + st.extra_model_paths.map(p => `  - \`${p}\``).join('\n') + `\n`;
         }
 
-        report += `\n#### ❌ Recent Errors & Exceptions (${this.errors.length})\n`;
+        report += `\n####  Recent Errors & Exceptions (${this.errors.length})\n`;
         if (this.errors.length === 0) {
             report += `_No errors recorded. All preflight checks and pipelines completed cleanly._\n`;
         } else {
@@ -359,7 +359,7 @@ const DiagnosticsConsole = {
         }
 
         if (this.logs && this.logs.length > 0) {
-            report += `\n#### 📜 Recent Server Engine Logs (Last ${Math.min(25, this.logs.length)} lines)\n\`\`\`\n`;
+            report += `\n####  Recent Server Engine Logs (Last ${Math.min(25, this.logs.length)} lines)\n\`\`\`\n`;
             report += this.logs.slice(-25).map(l => `[${l.timestamp}] [${l.level}] ${l.message}`).join('\n');
             report += `\n\`\`\`\n`;
         }
@@ -370,7 +370,7 @@ const DiagnosticsConsole = {
     copyErrorItem(idx) {
         const err = this.errors[idx];
         if (!err) return;
-        let text = `### ❌ Error in ${err.method || 'POST'} ${err.endpoint || ''}\n`;
+        let text = `###  Error in ${err.method || 'POST'} ${err.endpoint || ''}\n`;
         text += `- **Status:** ${err.status_code === 0 ? 'Network/Client Error' : 'HTTP ' + err.status_code}\n`;
         text += `- **Type:** \`${err.error_type}\`\n`;
         text += `- **Message:** ${err.message}\n`;
@@ -387,7 +387,7 @@ const DiagnosticsConsole = {
     copyToClipboard(text, successMsg) {
         if (navigator.clipboard && navigator.clipboard.writeText) {
             navigator.clipboard.writeText(text).then(() => {
-                if (typeof showToast === 'function') showToast(`📋 ${successMsg}`, 'success');
+                if (typeof showToast === 'function') showToast(`${successMsg}`, 'success');
             }).catch(() => this.fallbackCopy(text, successMsg));
         } else {
             this.fallbackCopy(text, successMsg);
@@ -403,7 +403,7 @@ const DiagnosticsConsole = {
         ta.select();
         try {
             document.execCommand('copy');
-            if (typeof showToast === 'function') showToast(`📋 ${successMsg}`, 'success');
+            if (typeof showToast === 'function') showToast(`${successMsg}`, 'success');
         } catch (e) {
             alert('Failed to copy to clipboard. Please copy manually from the console.');
         }
@@ -428,23 +428,23 @@ const DiagnosticsConsole = {
                 <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap;">
                     <div>
                         <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 4px;">
-                            <span style="font-size: 1.1rem;">⚠️</span>
+                            <span style="font-size: 1.1rem;"></span>
                             <span style="font-weight: 700; color: #fca5a5; font-size: 0.95rem;">Training Pipeline Encountered an Error (${status})</span>
                         </div>
                         <div style="color: #fff; font-size: 0.88rem; margin-bottom: 6px;">
                             <strong style="color: #ef4444;">${this.escapeHtml(errType)}:</strong> ${this.escapeHtml(msg)}
                         </div>
                         <div style="color: #fde68a; font-size: 0.8rem; line-height: 1.4;">
-                            💡 <strong>Recommendation:</strong> ${this.escapeHtml(suggestion)}
+                             <strong>Recommendation:</strong> ${this.escapeHtml(suggestion)}
                         </div>
                     </div>
                     <div style="display: flex; gap: 8px; align-items: center;">
                         <button class="btn-primary" onclick="DiagnosticsConsole.copyDiagnosticReport()" style="padding: 6px 14px; font-size: 0.8rem; background: #ef4444; border-color: #dc2626;" title="Copy complete error report with traceback to clipboard">
-                            📋 Copy Full Diagnostic Report
-                        </button>
+                             Copy Full Diagnostic Report
+</button>
                         <button class="btn-secondary" onclick="DiagnosticsConsole.openModal('errors')" style="padding: 6px 12px; font-size: 0.8rem;" title="Open console to inspect Python traceback">
-                            🖥️ Open Console
-                        </button>
+                             Open Console
+</button>
                     </div>
                 </div>
             </div>

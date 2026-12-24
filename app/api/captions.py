@@ -4,6 +4,7 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
+from app.core.paths import IMAGE_SUFFIXES, PathNotAllowed, ensure_allowed_file
 from app.services.dataset_service import DatasetService
 from app.services.job_service import JobService
 from app.services.vision_service import CAPTION_STYLES, VisionService
@@ -47,6 +48,12 @@ def get_vision_models():
 @router.post("/generate")
 def generate_caption(req: GenerateCaptionRequest):
     """Caption one image and write its .txt (only on success)."""
+    try:
+        image = ensure_allowed_file(req.image_path, IMAGE_SUFFIXES, within_project=True)  # writes a .txt next to the image
+    except PathNotAllowed as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Image not found")
     trigger, style, desc, subject_type = req.trigger_token, req.style_token, req.subject_description, ""
     if req.project_dir:
         meta = DatasetService.load_project_meta(req.project_dir) or {}
@@ -54,7 +61,7 @@ def generate_caption(req: GenerateCaptionRequest):
         style = style or meta.get("style_token", "")
         desc = desc or meta.get("subject_description", "") or meta.get("character_name", "")
         subject_type = meta.get("subject_type", "")
-    res = VisionService.generate_caption(image_path=req.image_path, trigger_token=trigger, style_token=style, model_name=req.model_name,
+    res = VisionService.generate_caption(image_path=str(image), trigger_token=trigger, style_token=style, model_name=req.model_name,
                                          subject_description=desc, caption_style=req.caption_style, subject_type=subject_type)
     if not res.get("success"):
         raise HTTPException(status_code=502, detail=res.get("error", "Captioning failed"))

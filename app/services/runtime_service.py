@@ -7,18 +7,16 @@ runtime is usable merely because a path was configured.
 from __future__ import annotations
 
 import platform
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Dict, Iterable, Optional
 
 from app.core.config import AppSettings, settings
+from app.services.env_probe import EnvProbe
 
 
 class RuntimeService:
     """Inspect configured ComfyUI and kohya roots without platform assumptions."""
-
-    _kohya_probe_cache: Dict[str, Dict[str, Any]] = {}
 
     @staticmethod
     def _path_state(path: Path, *, children: Iterable[str] = ()) -> dict[str, Any]:
@@ -40,35 +38,24 @@ class RuntimeService:
         return root if root.name.lower() == "sd-scripts" else root / "sd-scripts"
 
     @classmethod
-    def probe_kohya_python(cls, script_root: Path, python_exe: Optional[str]) -> Dict[str, Any]:
-        """Check that an interpreter can import sd-scripts and its hard dependencies."""
+    def probe_kohya_python(cls, script_root: Path, python_exe: Optional[str], wait: bool = True) -> Dict[str, Any]:
+        """Check that an interpreter can import sd-scripts and its hard dependencies (see ``EnvProbe`` for caching)."""
         if not python_exe:
             return {"ok": False, "python": None, "reason": "No kohya Python interpreter configured or found."}
-        key = f"{script_root}|{python_exe}"
-        if key in cls._kohya_probe_cache:
-            return cls._kohya_probe_cache[key]
+        # find_spec first: an interpreter that simply lacks a package is rejected in milliseconds, before torch is imported
         code = (
-            "import sys; sys.path.insert(0, sys.argv[1]);"
+            "import sys, importlib.util as u; sys.path.insert(0, sys.argv[1]);"
+            "missing = [m for m in ('torch', 'toml', 'voluptuous', 'imagesize', 'accelerate', 'safetensors', 'library') if u.find_spec(m) is None];"
+            "missing and sys.exit('Missing Python packages: ' + ', '.join(missing));"
             "import torch, toml, voluptuous, imagesize, accelerate, safetensors;"
             "import library.train_util;"
             "print('OK', torch.__version__, torch.cuda.is_available())"
         )
-        try:
-            proc = subprocess.run([python_exe, "-c", code, str(script_root)], capture_output=True, text=True, timeout=90, cwd=str(script_root))
-            out = (proc.stdout or "").strip()
-            if proc.returncode == 0 and out.startswith("OK"):
-                result = {"ok": True, "python": python_exe, "reason": out}
-            else:
-                err = (proc.stderr or out or "").strip().splitlines()
-                result = {"ok": False, "python": python_exe, "reason": (err[-1] if err else f"exit code {proc.returncode}")}
-        except Exception as exc:
-            result = {"ok": False, "python": python_exe, "reason": f"{type(exc).__name__}: {exc}"}
-        cls._kohya_probe_cache[key] = result
-        return result
+        return EnvProbe.check("kohya sd-scripts", python_exe, code, [str(script_root)], cwd=str(script_root), watch=[script_root / "library", script_root / ".git" / "HEAD"], wait=wait)
 
     @classmethod
-    def kohya_status(cls) -> Dict[str, Any]:
-        """Resolve the sd-scripts root + interpreter from user settings and probe them."""
+    def kohya_status(cls, wait: bool = True) -> Dict[str, Any]:
+        """Resolve the sd-scripts root + interpreter from user settings and probe them (``wait=False`` never blocks)."""
         from app.services.settings_service import SettingsService
 
         cfg = SettingsService.get_user_settings()
@@ -85,13 +72,23 @@ class RuntimeService:
         for cand in candidates:
             if not cand:
                 continue
-            probe = cls.probe_kohya_python(root, cand)
+            probe = cls.probe_kohya_python(root, cand, wait=wait)
+            if probe.get("checking") or probe.get("timed_out"):
+                # not an answer yet: do not fall through to another interpreter or call kohya broken
+                return {"available": False, "checking": True, "root": str(root), "python": cand, "reason": probe["reason"]}
             if probe["ok"]:
                 return {"available": True, "root": str(root), "python": cand, "reason": probe["reason"],
                         "scripts": {s.name: True for s in root.glob("*_train_network.py")} | ({"train_network.py": (root / "train_network.py").is_file()})}
             last = probe
         return {"available": False, "root": str(root), "python": py, "reason": (last or {}).get("reason", "No working interpreter."),
                 "hint": "Run install_kohya.ps1 / install_kohya.sh to create a dedicated kohya environment, or set KOHYA_PYTHON in Settings."}
+
+    @classmethod
+    def musubi_status(cls, wait: bool = True) -> Dict[str, Any]:
+        """musubi-tuner root + interpreter (Z-Image / Qwen-Image / Wan / MiniMax-H3 / HunyuanVideo)."""
+        from app.services.musubi_service import MusubiService
+
+        return MusubiService.status(wait=wait)
 
     @classmethod
     def discover(cls, config: Optional[AppSettings] = None) -> dict[str, Any]:

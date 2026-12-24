@@ -7,12 +7,15 @@
 
 [CmdletBinding()]
 param(
-    [string]$Root = (Join-Path $PSScriptRoot "external"),
+    [string]$Root = "",
     [string]$Branch = "sd3",
-    [string]$TorchIndex = "https://download.pytorch.org/whl/cu124"
+    [string]$TorchIndex = "https://download.pytorch.org/whl/cu126"
 )
 
 $ErrorActionPreference = "Stop"
+# $PSScriptRoot is not available while param() defaults are evaluated, so resolve the default here.
+$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+if (-not $Root) { $Root = Join-Path $ScriptDir "external" }
 Write-Host "==============================================================" -ForegroundColor Cyan
 Write-Host "  kohya sd-scripts installer (FLUX / SD3 backend)" -ForegroundColor Yellow
 Write-Host "==============================================================" -ForegroundColor Cyan
@@ -53,14 +56,14 @@ Push-Location $scripts
 Pop-Location
 
 # Register with the studio (user_settings.json)
-$settingsFile = Join-Path $PSScriptRoot "user_settings.json"
+$settingsFile = Join-Path $ScriptDir "user_settings.json"
 $data = @{}
 if (Test-Path $settingsFile) { $data = Get-Content $settingsFile -Raw | ConvertFrom-Json }
 $obj = @{}
 if ($data) { $data.PSObject.Properties | ForEach-Object { $obj[$_.Name] = $_.Value } }
 $obj["KOHYA_ROOT"] = (Resolve-Path $scripts).Path
 $obj["KOHYA_PYTHON"] = (Resolve-Path $py).Path
-$obj | ConvertTo-Json -Depth 4 | Out-File -FilePath $settingsFile -Encoding utf8
+[System.IO.File]::WriteAllText($settingsFile, ($obj | ConvertTo-Json -Depth 4), (New-Object System.Text.UTF8Encoding $false))  # no BOM
 
 Write-Host ""
 Write-Host "  kohya ready. Settings updated:" -ForegroundColor Green

@@ -14,7 +14,7 @@ class ChatRequest(BaseModel):
 
 class ScriptRequest(BaseModel):
     character_name: str = "subject"
-    premise: str = "Escaping a vintage assembly line"
+    premise: str = "A short introduction scene"
     num_scenes: int = 3
     style_preset: str = ""
     project_dir: Optional[str] = None

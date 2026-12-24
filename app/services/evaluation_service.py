@@ -22,11 +22,13 @@ from typing import Any, Dict, List, Optional
 
 from app.core.architectures import ARCHITECTURES, get_architecture
 from app.services.model_registry import ModelRegistry
+from app.services.runtime_service import RuntimeService
 
 logger = logging.getLogger(__name__)
 
-INFERENCE_FAMILIES = {"sd15", "sd2", "sdxl"}
-ALLOWED_ENGINES = ("kohya sd-scripts", "built-in diffusers/peft", "diffusers/peft", "external")
+INFERENCE_FAMILIES = {"sd15", "sd2", "sdxl"}                 # rendered in-process with diffusers
+MUSUBI_INFERENCE_FAMILIES = {"zimage", "qwen_image", "wan"}     # rendered by musubi-tuner's generate scripts (subprocess)
+ALLOWED_ENGINES = ("kohya sd-scripts", "built-in diffusers/peft", "diffusers/peft", "musubi-tuner", "external")
 
 
 class EvaluationService:
@@ -93,14 +95,23 @@ class EvaluationService:
         info = ModelRegistry.classify_checkpoint(model_file)
         family = info.get("family", "unknown")
         arch_meta = metadata.get("modelspec.architecture", "") or metadata.get("ss_base_model_version", "")
-        arch_id = next((a["id"] for a in ARCHITECTURES if family in a["checkpoint_families"]), None)
+        arch_id = next((a["id"] for a in ARCHITECTURES if arch_meta and a.get("output_arch_tag", "").split("/")[0] == arch_meta.split("/")[0]), None) \
+            or next((a["id"] for a in ARCHITECTURES if family in a["checkpoint_families"]), None)
 
         prov = cls._verified_metrics(model_file)
         if prov["verified"]:
             data = dict(prov["data"])
             provenance = "verified"
         else:
-            engine = "Kohya sd-scripts" if ("ss_sd_scripts_commit_hash" in metadata or metadata.get("ss_network_module")) and "geekatplay" not in metadata.get("ss_training_engine", "") else ("Built-in Diffusers/PEFT" if "geekatplay" in metadata.get("ss_training_engine", "") else "external / unknown")
+            nm = metadata.get("ss_network_module", "")
+            if "geekatplay" in metadata.get("ss_training_engine", ""):
+                engine = "Built-in Diffusers/PEFT"
+            elif nm in ("networks.lora_zimage", "networks.lora_qwen_image", "networks.lora_wan", "networks.lora_minimax_h3", "networks.lora_flux_2") or ("ss_sd_scripts_commit_hash" in metadata and family in ("zimage", "qwen_image", "wan", "minimax_h3", "hunyuan_video")):
+                engine = "musubi-tuner"
+            elif "ss_sd_scripts_commit_hash" in metadata or nm:
+                engine = "Kohya sd-scripts"
+            else:
+                engine = "external / unknown"
             history = []
             try:
                 history = json.loads(metadata.get("ss_loss_history", "[]"))
@@ -127,7 +138,9 @@ class EvaluationService:
         data["clean_base_model"] = get_architecture(arch_id)["name"] if arch_id else (data.get("architecture") or "Unknown architecture")
         data["base_model"] = data.get("base_model") or arch_id or family
         return {"verified": True, "provenance": provenance, "data": data, "tensor_count": len(keys), "adapter_pairs": pairs,
-                "architecture": arch_meta or data["clean_base_model"], "family": family, "arch_id": arch_id, "renderable": family in INFERENCE_FAMILIES}
+                "architecture": arch_meta or data["clean_base_model"], "family": family, "arch_id": arch_id,
+                "renderable": family in INFERENCE_FAMILIES or family in MUSUBI_INFERENCE_FAMILIES,
+                "render_engine": "diffusers" if family in INFERENCE_FAMILIES else ("musubi" if family in MUSUBI_INFERENCE_FAMILIES else None)}
 
     @classmethod
     def list_trained_models(cls, project_dir: str) -> List[Dict[str, Any]]:
@@ -288,84 +301,104 @@ class EvaluationService:
                 "convergence_status": "CONVERGED" if reduction is not None and reduction >= 20 else ("TRAINED" if history else "NO_TELEMETRY")}
 
     # ------------------------------------------------------------------ prompts
-    @staticmethod
-    def _caption_keywords(project_dir: str, limit: int = 8) -> List[str]:
-        from app.services.dataset_service import DatasetService
-
-        meta = DatasetService.load_project_meta(project_dir) or {}
-        trigger = (meta.get("trigger_token") or "").lower()
-        stop = {"the", "a", "an", "and", "with", "of", "in", "on", "is", "are", "to", "at", "his", "her", "its", "their", "this", "that", "from", "as", "by", "for", "it", "there", "into", "over", "very"}
-        counts: Dict[str, int] = {}
-        for txt in list((Path(project_dir) / "Keyframes_Out").glob("*.txt"))[:80]:
-            try:
-                words = re.findall(r"[a-zA-Z][a-zA-Z\-]{3,}", txt.read_text(encoding="utf-8", errors="replace").lower())
-            except Exception:
-                continue
-            for w in set(words):
-                if w in stop or w == trigger or w in trigger:
-                    continue
-                counts[w] = counts.get(w, 0) + 1
-        return [w for w, _ in sorted(counts.items(), key=lambda kv: -kv[1])[:limit]]
-
     @classmethod
-    def generate_suggested_prompts(cls, project_dir: str, use_llm: bool = False) -> Dict[str, Any]:
+    def generate_suggested_prompts(cls, project_dir: str, use_llm: bool = False, model_filename: Optional[str] = None, family: Optional[str] = None) -> Dict[str, Any]:
+        """Dataset-derived, family-aware test prompts (see ``PromptService``).
+
+        ``family`` (or the selected LoRA's family) decides guidance/steps/negative prompt.
+        With ``use_llm`` the local Ollama LLM adds three extra ideas, constrained to the
+        caption vocabulary so they stay inside the dataset's domain."""
         from app.services.dataset_service import DatasetService
+        from app.services.prompt_service import PromptService
 
         meta = DatasetService.load_project_meta(project_dir) or {}
         name = meta.get("character_name", "the subject")
-        trigger = meta.get("trigger_token", "subject")
-        style = (meta.get("style_token") or "").strip()
-        subject_type = meta.get("subject_type", "character")
-        keywords = cls._caption_keywords(project_dir)
-        kw = ", ".join(keywords[:4])
-        style_part = f", {style}" if style else ""
-        neg_common = "blurry, low quality, deformed, distorted, watermark, text, extra limbs, bad anatomy, jpeg artifacts"
-
-        prompts = [
-            {"id": "identity", "category": "Identity / trigger check", "badge": "🎯 Identity", "description": "Minimal prompt: does the trigger alone reproduce the subject?",
-             "positive": f"{trigger}{style_part}, close-up, sharp focus, detailed", "negative": neg_common, "recommended_lora_scale": 0.85, "cfg": 6.0, "steps": 28},
-            {"id": "context", "category": "New context", "badge": "🌍 Context", "description": "Puts the subject somewhere that is not in the dataset to test generalisation.",
-             "positive": f"{trigger}{style_part}, in a bright city street at dawn, wide shot, natural light", "negative": neg_common, "recommended_lora_scale": 0.85, "cfg": 6.0, "steps": 28},
-            {"id": "action", "category": "Pose / action", "badge": "⚡ Action", "description": "A pose that is unlikely to be in the training frames.",
-             "positive": f"{trigger}{style_part}, full body, dynamic action pose, mid-motion, dramatic lighting", "negative": neg_common + ", static, stiff", "recommended_lora_scale": 0.9, "cfg": 6.5, "steps": 30},
-            {"id": "angle", "category": "Angle / turnaround", "badge": "📐 Angle", "description": "Three-quarter and profile views test 3D consistency.",
-             "positive": f"{trigger}{style_part}, three-quarter view, looking to the side, neutral background, studio lighting", "negative": neg_common, "recommended_lora_scale": 0.9, "cfg": 6.0, "steps": 28},
-            {"id": "dataset_echo", "category": "Dataset echo", "badge": "🧬 Dataset words", "description": "Uses the most frequent words from your captions; should look very close to the training data.",
-             "positive": f"{trigger}{style_part}{', ' + kw if kw else ''}", "negative": neg_common, "recommended_lora_scale": 1.0, "cfg": 5.5, "steps": 28},
-            {"id": "style_transfer", "category": "Style stress test", "badge": "🎨 Style", "description": "Asks for a different medium to see how strongly the LoRA locks the look.",
-             "positive": f"{trigger}, as a detailed pencil sketch on paper, cross-hatching", "negative": neg_common, "recommended_lora_scale": 0.7, "cfg": 6.0, "steps": 28},
-        ]
+        if not family and model_filename:
+            try:
+                truth = cls._artifact_truth(cls._resolve_lora(project_dir, model_filename))
+                family = truth.get("family") if truth.get("verified") else None
+            except Exception:
+                family = None
+        if not family:
+            fam_hint = next((m.get("family") for m in cls.list_trained_models(project_dir) if m.get("verified")), None)
+            family = fam_hint if fam_hint in INFERENCE_FAMILIES or fam_hint in ("flux", "sd3", "dit", "video") else None
+        captions = PromptService.read_captions(project_dir)
+        result = PromptService.build_prompts(meta, captions, family)
+        prompts = result["prompts"]
+        trigger, style = result["trigger_token"], result["style_description"]
 
         if use_llm:
             try:
-                from app.services.vision_service import VisionService
-                import ollama
-                from app.core.config import settings
+                from app.services.vision_service import VisionService, ollama_client
 
                 model = VisionService.get_best_llm_model()
                 if model:
-                    client = ollama.Client(host=settings.OLLAMA_HOST, timeout=45)
-                    ask = (f"Write 3 diverse, concrete image-generation test prompts for a LoRA of a {subject_type} named '{name}'. Always refer to it as '{trigger}'. "
-                           f"Style context: '{style or 'none'}'. Dataset keywords: {', '.join(keywords) or 'none'}. Return JSON list of objects with keys 'title' and 'prompt'. JSON only.")
+                    inf = result["inference_defaults"]
+                    client = ollama_client(timeout=45)
+                    ask = (f"Write 3 diverse, concrete image-generation test prompts for a LoRA of a {result['subject_type']} named '{name}'. Always start the prompt with '{trigger}'. "
+                           f"Use only vocabulary consistent with these caption phrases: {'; '.join((result['dataset_descriptors'] + result['dataset_contexts'])[:8]) or 'none'}. "
+                           f"Style notes: '{style or 'none'}'. Do not add any art style, medium or era that is not in those phrases. Return a JSON list of objects with keys 'title' and 'prompt'. JSON only.")
                     res = client.generate(model=model, prompt=ask, stream=False, options={"temperature": 0.7})
                     raw = getattr(res, "response", None) or res.get("response", "")
                     m = re.search(r"\[.*\]", raw, re.S)
                     if m:
                         for i, item in enumerate(json.loads(m.group(0))[:3]):
-                            prompts.append({"id": f"llm_{i}", "category": f"LLM idea: {item.get('title', 'variation')}", "badge": "🤖 LLM", "description": f"Generated by {model}.",
-                                            "positive": str(item.get("prompt", "")), "negative": neg_common, "recommended_lora_scale": 0.85, "cfg": 6.0, "steps": 28})
+                            pos = str(item.get("prompt", "")).strip()
+                            if pos and not pos.lower().startswith(trigger.lower()):
+                                pos = f"{trigger}, {pos}"
+                            prompts.append({"id": f"llm_{i}", "category": f"LLM idea: {item.get('title', 'variation')}", "description": f"Generated by {model} from the caption vocabulary.",
+                                            "positive": pos, "negative": inf.get("negative") or "", "recommended_lora_scale": result["inference_defaults"]["recommended_scale_range"][1],
+                                            "cfg": inf["cfg"], "steps": inf["steps"], "source": "llm", "family": family or "unknown"})
             except Exception as exc:
                 logger.info("LLM prompt suggestions skipped: %s", exc)
 
-        return {"success": True, "character_name": name, "trigger_token": trigger, "style_description": style, "caption_keywords": keywords, "prompts": prompts}
+        return {"success": True, "character_name": name, **result, "prompts": prompts}
+
+    # ------------------------------------------------------------------ model card
+    @classmethod
+    def get_model_card(cls, project_dir: str, model_filename: str, regenerate: bool = False) -> Dict[str, Any]:
+        """README + usage snippets + test script for a LoRA; written next to the adapter on first request."""
+        from app.services.model_card_service import ModelCardService
+
+        model_file = cls._resolve_lora(project_dir, model_filename)
+        truth = cls._artifact_truth(model_file)
+        if not truth["verified"]:
+            return {"success": False, "error": f"'{model_file.name}' is not a usable LoRA: {truth.get('reason')}"}
+        paths = ModelCardService.card_paths(model_file)
+        if regenerate or not paths["readme"].is_file():
+            workflow = None
+            try:
+                base_ckpt = truth["data"].get("base_checkpoint")
+                base_name = Path(base_ckpt).name if base_ckpt else ""
+                family = truth.get("family", "sdxl")
+                comps = {}
+                if family == "flux":
+                    for cname, cspec in get_architecture("flux-1-dev").get("components", {}).items():
+                        found = ModelRegistry.find_component(cspec)
+                        comps[cname] = found.name if found else None
+                if not base_name:
+                    cands = ModelRegistry.find_checkpoints(families=[family])
+                    base_name = cands[0]["name"] if cands else "model.safetensors"
+                workflow = cls.build_comfyui_workflow(project_dir, model_file.name, family, base_name, comps)
+            except Exception as exc:
+                logger.info("ComfyUI workflow for model card skipped: %s", exc)
+            card = ModelCardService.write_card(project_dir, model_file, truth, workflow)
+        else:
+            card = ModelCardService.build_card(project_dir, model_file, truth)
+            card["files"] = {k: str(v.resolve()) for k, v in paths.items() if v.exists()}
+            card["markdown"] = paths["readme"].read_text(encoding="utf-8")
+        card.pop("workflow", None)
+        return {"success": True, "model_name": model_file.name, **card}
 
     # ------------------------------------------------------------------ inference
     @classmethod
     def get_available_base_checkpoints(cls, family: Optional[str] = None) -> List[Dict[str, Any]]:
         fams = [family] if family else None
         results = []
+        musubi = RuntimeService.musubi_status(wait=False) if (family is None or family in MUSUBI_INFERENCE_FAMILIES) else {}
+        musubi_ok = bool(musubi.get("available") or musubi.get("checking"))  # rendering does its own blocking check
         for c in ModelRegistry.find_checkpoints(families=fams):
-            results.append({**c, "is_sdxl": c["family"] == "sdxl", "renderable": c["family"] in INFERENCE_FAMILIES,
+            results.append({**c, "is_sdxl": c["family"] == "sdxl", "renderable": c["family"] in INFERENCE_FAMILIES or (musubi_ok and c["family"] in MUSUBI_INFERENCE_FAMILIES and c.get("trainable", True)),
                             "is_recommended": any(h in c["name"].lower() for h in ("sd_xl_base", "v1-5-pruned")),
                             "category": c.get("family_label", "Checkpoint")})
         return results
@@ -461,14 +494,11 @@ class EvaluationService:
         applied = False
         if lora is not None and scale > 0.001:
             pipe.load_lora_weights(str(lora.resolve()), adapter_name="active_lora")
-            try:
-                pipe.set_adapters(["active_lora"], adapter_weights=[float(scale)])
-            except Exception:
-                pass
+            # ``set_adapters`` is the single place the strength is applied (UNet + text encoders).
+            # Passing ``cross_attention_kwargs={"scale": s}`` on top would multiply the LoRA a second time (s²).
+            pipe.set_adapters(["active_lora"], adapter_weights=[float(scale)])
             applied = True
         kwargs = dict(prompt=prompt, negative_prompt=negative or None, width=width, height=height, num_inference_steps=int(steps), guidance_scale=float(cfg), generator=gen)
-        if applied:
-            kwargs["cross_attention_kwargs"] = {"scale": float(scale)}
         with torch.inference_mode():
             image = pipe(**kwargs).images[0]
         if applied:
@@ -527,6 +557,8 @@ class EvaluationService:
             if not lora_truth.get("renderable"):
                 raise ValueError(f"'{lora.name}' targets {lora_truth['data'].get('clean_base_model')}, which the built-in test bench cannot run. Use 'Deploy to ComfyUI'.")
         family_hint = lora_truth.get("family") if lora_truth else None
+        if (lora_truth and lora_truth.get("render_engine") == "musubi") or (not lora_truth and base_checkpoint and ModelRegistry.classify_checkpoint(Path(base_checkpoint)).get("family") in MUSUBI_INFERENCE_FAMILIES):
+            return cls._render_musubi(project_dir, prompt, negative_prompt, lora_scale, seed, steps, lora, lora_truth, base_checkpoint, aspect_ratio, cfg, resolution, renders_dir, trigger)
         if lora_truth and base_checkpoint:
             ck_fam = ModelRegistry.classify_checkpoint(Path(base_checkpoint)).get("family") if Path(base_checkpoint).is_file() else None
             if ck_fam and ck_fam != lora_truth.get("family"):
@@ -549,6 +581,75 @@ class EvaluationService:
             "success": True, "filename": fname, "filepath": str(out_path.resolve()), "render_time_seconds": round(time.time() - t0, 2), "image_base64": cls._image_to_b64(image),
             "prompt": prompt, "negative_prompt": neg, "lora_scale": lora_scale, "seed": seed, "steps": steps, "cfg": cfg, "aspect_ratio": aspect_ratio, "resolution": f"{W}x{H}",
             "base_checkpoint": ckpt_name, "base_checkpoint_path": cls._cached_ckpt_path, "family": family, "inference_engine": f"diffusers {family} pipeline",
+            "lora_applied": applied, "lora_file": lora.name if lora else None, "lora_size_mb": round(lora.stat().st_size / 1024 ** 2, 2) if lora else 0.0,
+            "is_genuine_lora": bool(lora_truth and lora_truth["verified"]), "lora_status": (f"LoRA {lora.name} @ {lora_scale:.2f}" if applied else f"Pure base model [{ckpt_name}]"),
+            "render_verified": True, "real_inference": True,
+        }
+
+    @classmethod
+    def _render_musubi(cls, project_dir: str, prompt: str, negative_prompt: str, lora_scale: float, seed: int, steps: int, lora: Optional[Path], lora_truth: Optional[Dict[str, Any]],
+                       base_checkpoint: Optional[str], aspect_ratio: str, cfg: float, resolution: Optional[int], renders_dir: Path, trigger: str) -> Dict[str, Any]:
+        """Real inference through musubi-tuner's generate scripts (Z-Image / Qwen-Image / Wan). Videos get a poster frame for the diff metric."""
+        import subprocess
+        import tempfile
+
+        from app.services.dataset_service import DatasetService
+        from app.services.hardware_service import HardwareService
+        from app.services.musubi_service import MusubiService
+        from app.services.training_service import TrainingService
+
+        if lora_truth:
+            arch_id = lora_truth.get("arch_id")
+        else:
+            info = ModelRegistry.classify_checkpoint(Path(base_checkpoint))
+            arch_id = next((a["id"] for a in ARCHITECTURES if info["family"] in a["checkpoint_families"] and "musubi" in a["backends"] and (not a.get("checkpoint_size") or a["checkpoint_size"] == info.get("size"))), None)
+        if not arch_id:
+            raise ValueError("Could not map this LoRA/checkpoint to a musubi-tuner architecture.")
+        resolved = TrainingService._resolve_backend(arch_id, "musubi", base_checkpoint)
+        spec = resolved["spec"]
+        hw = HardwareService.get_hardware_profile()
+        base_res = int(resolution or spec["resolution"]) if spec["category"] == "image" else None
+        W = H = None
+        if base_res:
+            W, H = DatasetService.get_aspect_ratio_resolution(aspect_ratio, base_res)
+        out_dir = Path(tempfile.mkdtemp(prefix="musubi_render_", dir=str(renders_dir)))
+        t0 = time.time()
+        cmd = MusubiService.build_generate_command(resolved["cwd"], resolved["python"], spec, resolved["checkpoint"], resolved["components"], prompt, negative_prompt,
+                                                   out_dir, seed, steps, cfg if cfg else None, lora if lora_scale > 0.001 else None, lora_scale, hw, W, H)
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=resolved["cwd"], timeout=3600)
+        produced = MusubiService.newest_output(out_dir)
+        if proc.returncode != 0 or produced is None:
+            tail = "\n".join((proc.stdout or "").splitlines()[-12:] + (proc.stderr or "").splitlines()[-12:])
+            raise RuntimeError(f"musubi-tuner generation failed (exit {proc.returncode}): {tail[-1500:]}")
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        tag = f"w{int(lora_scale * 100):03d}_s{seed}"
+        from PIL import Image
+
+        video_file = None
+        if produced.suffix.lower() in (".mp4", ".webm"):
+            video_file = renders_dir / f"test_{DatasetService.clean_token(trigger)}_{stamp}_{tag}{produced.suffix}"
+            shutil.move(str(produced), str(video_file))
+            import cv2
+
+            cap = cv2.VideoCapture(str(video_file))
+            ok, frame = cap.read()
+            cap.release()
+            if not ok:
+                raise RuntimeError("Generated video could not be decoded for a poster frame.")
+            image = Image.fromarray(frame[:, :, ::-1])
+        else:
+            image = Image.open(produced).convert("RGB")
+        fname = f"test_{DatasetService.clean_token(trigger)}_{stamp}_{tag}.png"
+        out_path = renders_dir / fname
+        image.save(out_path, "PNG")
+        shutil.rmtree(out_dir, ignore_errors=True)
+        ckpt_name = Path(str(resolved["checkpoint"])).name
+        applied = lora is not None and lora_scale > 0.001
+        return {
+            "success": True, "filename": fname, "filepath": str(out_path.resolve()), "render_time_seconds": round(time.time() - t0, 2), "image_base64": cls._image_to_b64(image),
+            "video_file": str(video_file.resolve()) if video_file else None, "prompt": prompt, "negative_prompt": negative_prompt, "lora_scale": lora_scale, "seed": seed,
+            "steps": steps, "cfg": cfg, "aspect_ratio": aspect_ratio, "resolution": f"{image.size[0]}x{image.size[1]}", "base_checkpoint": ckpt_name,
+            "base_checkpoint_path": str(resolved["checkpoint"]), "family": spec["family"], "inference_engine": f"musubi-tuner {spec['musubi']['generate']}",
             "lora_applied": applied, "lora_file": lora.name if lora else None, "lora_size_mb": round(lora.stat().st_size / 1024 ** 2, 2) if lora else 0.0,
             "is_genuine_lora": bool(lora_truth and lora_truth["verified"]), "lora_status": (f"LoRA {lora.name} @ {lora_scale:.2f}" if applied else f"Pure base model [{ckpt_name}]"),
             "render_verified": True, "real_inference": True,
@@ -589,8 +690,29 @@ class EvaluationService:
         pos = f"{trigger}{', ' + style if style else ''}, detailed, sharp focus"
         neg = "blurry, low quality, deformed, watermark, text"
         res = 1024 if family in ("sdxl", "flux", "sd3") else (768 if family == "sd2" else 512)
+        comps = components or {}
+        if family in ("zimage", "qwen_image", "wan", "minimax_h3", "hunyuan_video"):
+            te_type = {"zimage": ("lumina2", comps.get("text_encoder") or "qwen_3_4b.safetensors"), "qwen_image": ("qwen_image", comps.get("text_encoder") or "qwen_2.5_vl_7b.safetensors"),
+                       "wan": ("wan", comps.get("t5") or "umt5_xxl_fp8_e4m3fn_scaled.safetensors"), "minimax_h3": ("minimax_h3", comps.get("text_encoder") or "qwen3vl_32b_minimax_h3_int8_convrot.safetensors"),
+                       "hunyuan_video": ("hunyuan_video", comps.get("text_encoder1") or "llava_llama3_fp16.safetensors")}[family]
+            vae_name = comps.get("vae") or comps.get("video_vae") or {"zimage": "ae.safetensors", "qwen_image": "qwen_image_vae.safetensors", "wan": "wan_2.1_vae.safetensors", "minimax_h3": "minimax_h3_video_vae_fp16.safetensors", "hunyuan_video": "hunyuan_video_vae_bf16.safetensors"}[family]
+            is_video = family in ("wan", "minimax_h3", "hunyuan_video")
+            wf = {
+                "1": {"inputs": {"unet_name": base_ckpt_name, "weight_dtype": "default"}, "class_type": "UNETLoader"},
+                "2": {"inputs": {"clip_name": te_type[1], "type": te_type[0]}, "class_type": "CLIPLoader"},
+                "3": {"inputs": {"vae_name": vae_name}, "class_type": "VAELoader"},
+                "4": {"inputs": {"lora_name": lora_name, "strength_model": 0.9, "model": ["1", 0]}, "class_type": "LoraLoaderModelOnly"},
+                "5": {"inputs": {"text": pos, "clip": ["2", 0]}, "class_type": "CLIPTextEncode"},
+                "6": {"inputs": {"text": neg, "clip": ["2", 0]}, "class_type": "CLIPTextEncode"},
+                "7": ({"inputs": {"width": 832, "height": 480, "length": 33, "batch_size": 1}, "class_type": "EmptyHunyuanLatentVideo"} if is_video
+                      else {"inputs": {"width": res, "height": res, "batch_size": 1}, "class_type": "EmptySD3LatentImage"}),
+                "8": {"inputs": {"seed": 42, "steps": 20 if is_video else 28, "cfg": 5.0 if is_video else 4.0, "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0, "model": ["4", 0], "positive": ["5", 0], "negative": ["6", 0], "latent_image": ["7", 0]}, "class_type": "KSampler"},
+                "9": {"inputs": {"samples": ["8", 0], "vae": ["3", 0]}, "class_type": "VAEDecode"},
+                "10": ({"inputs": {"filename_prefix": f"LoRA_{trigger}", "fps": 16, "images": ["9", 0]}, "class_type": "SaveAnimatedWEBP"} if is_video
+                       else {"inputs": {"filename_prefix": f"LoRA_{trigger}", "images": ["9", 0]}, "class_type": "SaveImage"}),
+            }
+            return wf
         if family == "flux":
-            comps = components or {}
             return {
                 "1": {"inputs": {"unet_name": base_ckpt_name, "weight_dtype": "default"}, "class_type": "UNETLoader"},
                 "2": {"inputs": {"clip_name1": comps.get("t5xxl", "t5xxl_fp16.safetensors"), "clip_name2": comps.get("clip_l", "clip_l.safetensors"), "type": "flux"}, "class_type": "DualCLIPLoader"},
@@ -636,6 +758,9 @@ class EvaluationService:
         truth = cls._artifact_truth(source)
         if not truth["verified"]:
             return {"success": False, "error": f"Refusing to deploy an unusable artifact: {truth.get('reason')}"}
+        comfy_copy = source.with_name(source.stem + "_comfy.safetensors")
+        if truth.get("family") == "zimage" and comfy_copy.is_file():
+            source = comfy_copy  # musubi Z-Image keys converted with convert_lora.py --target other
         dest = comfy_lora_dir / source.name
         try:
             shutil.copy2(str(source), str(dest))
@@ -651,6 +776,15 @@ class EvaluationService:
                 if not base_name:
                     cands = ModelRegistry.find_checkpoints(families=["flux"])
                     base_name = cands[0]["name"] if cands else "flux1-dev.safetensors"
+            elif family in ("zimage", "qwen_image", "wan", "minimax_h3", "hunyuan_video"):
+                arch = truth.get("arch_id") or next((a["id"] for a in ARCHITECTURES if family in a["checkpoint_families"]), None)
+                spec = get_architecture(arch) if arch else None
+                for cname, cspec in (spec or {}).get("components", {}).items():
+                    found = ModelRegistry.find_component(cspec)
+                    comps[cname] = found.name if found else None
+                if not base_name:
+                    cands = ModelRegistry.find_checkpoints(families=[family])
+                    base_name = cands[0]["name"] if cands else "model.safetensors"
             elif not base_name:
                 cands = ModelRegistry.find_checkpoints(families=[family])
                 base_name = cands[0]["name"] if cands else "model.safetensors"

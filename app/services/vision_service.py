@@ -9,6 +9,7 @@ invented captions.
 from __future__ import annotations
 
 import logging
+import platform
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -23,13 +24,24 @@ CAPTION_STYLES = ("natural", "tags", "hybrid")
 _VISION_HINTS = ("vl", "vision", "llava", "moondream", "minicpm-v", "bakllava", "cogvlm", "gemma3", "granite3.2-vision", "pixtral", "mistral-small3")
 
 
+def ollama_client(timeout: Optional[float] = None) -> ollama.Client:
+    """Client for the configured Ollama server.
+
+    On Windows ``localhost`` is tried as IPv6 first; Ollama listens on IPv4 only, so every call would lose about two
+    seconds waiting for that attempt to fail."""
+    host = settings.OLLAMA_HOST
+    if platform.system() == "Windows":
+        host = re.sub(r"^((?:https?://)?)localhost(?=[:/]|$)", r"\g<1>127.0.0.1", host, flags=re.I)
+    return ollama.Client(host=host, timeout=timeout)
+
+
 class VisionService:
     _capability_cache: Dict[str, bool] = {}
 
     # ------------------------------------------------------------------ discovery
     @classmethod
     def _client(cls, timeout: Optional[float] = None) -> ollama.Client:
-        return ollama.Client(host=settings.OLLAMA_HOST, timeout=timeout)
+        return ollama_client(timeout)
 
     @classmethod
     def ollama_online(cls) -> bool:

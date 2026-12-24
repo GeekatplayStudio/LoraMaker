@@ -3,9 +3,7 @@ import logging
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-import ollama
 
-from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +36,9 @@ class StoryAgent:
 
     @classmethod
     def _call_llm_for_script(cls, model: str, character: str, premise: str, num_scenes: int, style: str) -> Optional[Dict[str, Any]]:
-        client = ollama.Client(host=settings.OLLAMA_HOST, timeout=45)
+        from app.services.vision_service import ollama_client
+
+        client = ollama_client(timeout=45)
         prompt = f"""You are a storyboard writer for image/video diffusion models. Create a {num_scenes}-scene shot list.
 Subject token: "{character}" (always use this exact token). Style: "{style or 'unspecified – infer from premise'}".
 Output ONLY valid JSON:

@@ -16,10 +16,10 @@ param(
 Set-Location -Path $PSScriptRoot
 
 Write-Host "==============================================================" -ForegroundColor Cyan
-Write-Host "  ⚡ Geekatplay LoRA Maker v3.0.0" -ForegroundColor Yellow
-Write-Host "  🎨 Video → dataset → captions → real LoRA training → A/B test" -ForegroundColor White
-Write-Host "  👤 Vladimir Chopine (Geekatplay Studio)" -ForegroundColor Gray
-Write-Host "  ⭐ https://github.com/GeekatplayStudio/LoraMaker.git" -ForegroundColor Gray
+Write-Host "  Geekatplay LoRA Maker v3.1.0" -ForegroundColor Yellow
+Write-Host "  Video - dataset - captions - real LoRA training - A/B test" -ForegroundColor White
+Write-Host "  Vladimir Chopine (Geekatplay Studio)" -ForegroundColor Gray
+Write-Host "  https://github.com/GeekatplayStudio/LoraMaker.git" -ForegroundColor Gray
 Write-Host "==============================================================" -ForegroundColor Cyan
 
 # Check for venv

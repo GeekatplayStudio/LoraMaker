@@ -5,7 +5,8 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from app.services.dataset_service import DatasetService, FRAMING_MODES, IMAGE_EXTS
+from app.core.paths import IMAGE_SUFFIXES, MEDIA_TYPES, PathNotAllowed, ensure_allowed_file
+from app.services.dataset_service import DatasetService, FRAMING_MODES
 
 router = APIRouter(prefix="/api/datasets", tags=["Datasets"])
 
@@ -31,6 +32,15 @@ class ExportComfyUIRequest(BaseModel):
     project_dir: str
 
 
+def _checked_image(raw_path: str, within_project: bool = False) -> Path:
+    try:
+        return ensure_allowed_file(raw_path, IMAGE_SUFFIXES, within_project=within_project)
+    except PathNotAllowed as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Image not found")
+
+
 @router.get("/frames")
 def list_project_frames(project_dir: str = Query(...)):
     if not Path(project_dir).exists():
@@ -47,25 +57,24 @@ def audit(project_dir: str = Query(...)):
 
 @router.get("/image")
 def get_frame_image(image_path: str = Query(...)):
-    p = Path(image_path)
-    if not p.exists() or not p.is_file() or p.suffix.lower() not in IMAGE_EXTS:
-        raise HTTPException(status_code=404, detail="Image not found")
-    media = {".png": "image/png", ".webp": "image/webp", ".bmp": "image/bmp"}.get(p.suffix.lower(), "image/jpeg")
-    return FileResponse(p, media_type=media)
+    p = _checked_image(image_path)
+    return FileResponse(p, media_type=MEDIA_TYPES[p.suffix.lower()])
 
 
 @router.put("/caption")
 def update_caption(req: UpdateCaptionRequest):
+    image = _checked_image(req.image_path, within_project=True)
     try:
-        return DatasetService.update_frame_caption(req.image_path, req.caption)
+        return DatasetService.update_frame_caption(str(image), req.caption)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 
 
 @router.delete("/frame")
 def delete_frame(req: DeleteFrameRequest):
+    image = _checked_image(req.image_path, within_project=True)
     try:
-        return DatasetService.delete_frame_pair(req.image_path)
+        return DatasetService.delete_frame_pair(str(image))
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 

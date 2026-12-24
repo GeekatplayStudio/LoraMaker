@@ -15,47 +15,30 @@
   <!-- App Header -->
   <header class="app-header">
     <div class="brand-section">
-      <div class="brand-logo">⚡</div>
+      <div class="brand-logo">LM</div>
       <div>
         <h1 class="brand-title">GEEKATPLAY LORA MAKER</h1>
-        <div class="brand-subtitle">Video → dataset → captions → real LoRA training → A/B test • Vladimir Chopine, Geekatplay Studio</div>
+        <div class="brand-subtitle" title="Vladimir Chopine, Geekatplay Studio">Video → dataset → captions → LoRA training → evaluation</div>
       </div>
     </div>
 
     <!-- Navigation Tabs -->
     <nav class="nav-tabs" id="main-navigation">
-      <button class="tab-btn active" data-tab="scrubber" id="tab-btn-scrubber">
-        <span>🎬</span> Video & Frames
-      </button>
-      <button class="tab-btn" data-tab="gallery" id="tab-btn-gallery">
-        <span>🗃️</span> Dataset & Captions
-      </button>
-      <button class="tab-btn" data-tab="supervisor" id="tab-btn-supervisor">
-        <span>🤖</span> Assistant
-      </button>
-      <button class="tab-btn" data-tab="training" id="tab-btn-training">
-        <span>⚡</span> LoRA Training
-      </button>
-      <button class="tab-btn" data-tab="evaluation" id="tab-btn-evaluation">
-        <span>🧪</span> Evaluate & Test
-      </button>
+      <button class="tab-btn active" data-tab="scrubber" id="tab-btn-scrubber">Video & Frames</button>
+      <button class="tab-btn" data-tab="gallery" id="tab-btn-gallery">Dataset & Captions</button>
+      <button class="tab-btn" data-tab="supervisor" id="tab-btn-supervisor">Assistant</button>
+      <button class="tab-btn" data-tab="training" id="tab-btn-training">LoRA Training</button>
+      <button class="tab-btn" data-tab="evaluation" id="tab-btn-evaluation">Evaluate & Test</button>
     </nav>
 
     <!-- Project, Hardware and Studio Controls -->
     <div class="project-controls">
-      <select id="project-selector" class="form-select" style="max-width: 220px; padding: 6px 12px; font-size: 0.82rem;">
+      <select id="project-selector" class="form-select" style="width: auto; max-width: 220px; padding: 6px 12px; font-size: 0.82rem;">
         <option value="">Loading Projects...</option>
       </select>
-      <button class="btn-secondary" id="btn-open-settings" style="padding: 6px 12px; font-size: 0.82rem; display: flex; align-items: center; gap: 6px;" title="Configure model directories, download paths, and drive storage">
-        <span>⚙️</span> Settings
-      </button>
-      <button class="btn-secondary" id="btn-open-console" onclick="DiagnosticsConsole.openModal()" style="padding: 6px 12px; font-size: 0.82rem; display: flex; align-items: center; gap: 6px; border-color: rgba(239, 68, 68, 0.4);" title="Open Error & Diagnostics Console to view logs, tracebacks, and copy reports">
-        <span>🖥️</span> Logs & Errors
-        <span id="console-error-badge" class="error-badge" style="display: none; background: #ef4444; color: #fff; border-radius: 999px; padding: 1px 6px; font-size: 0.7rem; font-weight: 700;">0</span>
-      </button>
-      <button class="btn-primary" id="btn-new-project" style="padding: 6px 12px; font-size: 0.82rem;">
-        + New Project
-      </button>
+      <button class="btn-secondary" id="btn-open-settings" style="padding: 6px 12px; font-size: 0.82rem; display: flex; align-items: center; gap: 6px;" title="Configure model directories, download paths, and drive storage">Settings</button>
+      <button class="btn-secondary" id="btn-open-console" onclick="DiagnosticsConsole.openModal()" style="padding: 6px 12px; font-size: 0.82rem; display: flex; align-items: center; gap: 6px; border-color: rgba(239, 68, 68, 0.4);" title="Open Error & Diagnostics Console to view logs, tracebacks, and copy reports">Logs & Errors <span id="console-error-badge" class="error-badge" style="display: none; background: #ef4444; color: #fff; border-radius: 3px; padding: 1px 6px; font-size: 0.7rem; font-weight: 700;">0</span></button>
+      <button class="btn-primary" id="btn-new-project" style="padding: 6px 12px; font-size: 0.82rem;">+ New Project</button>
       <!-- Dynamic Hardware GPU Badge -->
       <div class="hw-badge" id="hw-status-badge" title="Click to view detected GPU hardware & adaptive tuning specs">
         <span class="pulse-dot" style="background: #10b981;"></span>
@@ -65,9 +48,7 @@
         <span class="pulse-dot"></span>
         <span id="model-indicator-text">Ollama: Scanning...</span>
       </div>
-      <button class="btn-ghost" id="btn-about" title="About Geekatplay Studio" style="padding: 6px 10px; font-size: 0.8rem; border: 1px solid var(--border-color); border-radius: var(--radius-sm); cursor: pointer;">
-        ℹ️ About
-      </button>
+      <button class="btn-ghost" id="btn-about" title="About Geekatplay Studio" style="padding: 6px 10px; font-size: 0.8rem; border: 1px solid var(--border-color); border-radius: var(--radius-sm); cursor: pointer;">About</button>
     </div>
   </header>
 
@@ -84,13 +65,11 @@
           <!-- Source video controls bar -->
           <div style="display: flex; gap: 10px; align-items: center;">
             <input type="text" id="video-path-input" class="form-input mono" placeholder="Paste a local video path (mp4, mov, mkv, webm…) or pick one from the project" style="flex: 1;" />
-            <button type="button" class="btn-secondary btn-browse-folder" data-target="video-path-input" title="Browse directories for video files or reels" style="padding: 10px 14px; font-size: 0.85rem; display: flex; align-items: center; gap: 6px; white-space: nowrap;">
-              📁 Browse...
-            </button>
+            <button type="button" class="btn-secondary btn-browse-folder" data-target="video-path-input" title="Browse directories for video files or reels" style="padding: 10px 14px; font-size: 0.85rem; display: flex; align-items: center; gap: 6px; white-space: nowrap;">Browse...</button>
             <select id="project-video-select" class="form-select mono" style="max-width: 220px; font-size: 0.8rem;" title="Videos in this project's Input_Video folder"><option value="">Project videos…</option></select>
             <button class="btn-secondary" id="btn-load-video-path">Load</button>
             <label class="btn-secondary" style="cursor: pointer; display: flex; align-items: center; gap: 6px;">
-              📁 Upload Video
+               Upload Video
               <input type="file" id="video-file-input" accept="video/*" style="display: none;" />
             </label>
           </div>
@@ -99,7 +78,7 @@
           <div class="video-wrapper" id="video-display-container">
             <video id="main-video" preload="auto" style="display: none;"></video>
             <div class="video-placeholder" id="video-placeholder">
-              <div class="icon">📽️</div>
+              
               <h3>No video loaded</h3>
               <p>Upload a video, pick one from the project, or paste a path. Then auto-extract frames or cut them by hand.</p>
             </div>
@@ -130,7 +109,7 @@
 
         <!-- Right: Frame extraction panel -->
         <div class="cut-action-panel glass-panel" style="overflow-y: auto; max-height: calc(100vh - 140px);">
-          <h2 class="panel-title">🖼️ Frame Extraction</h2>
+          <h2 class="panel-title">Frame Extraction</h2>
 
           <div class="form-group">
             <label class="form-label" for="char-token-input">Trigger token (from project)</label>
@@ -176,13 +155,13 @@
           </label>
 
           <button class="btn-cut" id="btn-cut-frame">
-            <span>✂ Cut current frame</span>
+            <span>Cut current frame</span>
             <span class="cut-hotkey-badge">Hotkey: C</span>
-          </button>
+</button>
 
           <!-- Auto extraction -->
           <div style="background: rgba(10, 12, 16, 0.55); padding: 14px; border-radius: var(--radius-md); border: 1px solid var(--border-color); display: flex; flex-direction: column; gap: 10px;">
-            <div style="font-weight: 600; color: #fde68a;">⚡ Auto-extract frames from the whole video</div>
+            <div style="font-weight: 600; color: #fde68a;">Auto-extract frames from the whole video</div>
             <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
               <div class="form-group" style="margin: 0;">
                 <label class="form-label" for="auto-count">How many frames</label>
@@ -204,7 +183,7 @@
                 <input type="number" id="auto-dedupe" class="form-input mono" value="6" min="0" max="20" title="Perceptual-hash distance; lower keeps more similar frames" />
               </div>
             </div>
-            <button class="btn-primary" id="btn-auto-extract" style="padding: 10px;">⚡ Auto-extract frames</button>
+            <button class="btn-primary" id="btn-auto-extract" style="padding: 10px;">Auto-extract frames</button>
             <div id="auto-extract-progress" style="display: none;">
               <div class="progress-bar-container"><div class="progress-bar-fill" id="auto-extract-fill" style="width: 0%;"></div></div>
               <div class="mono" id="auto-extract-msg" style="font-size: 0.74rem; color: var(--text-dim); margin-top: 4px;"></div>
@@ -214,10 +193,10 @@
 
           <!-- Import image folder -->
           <div style="background: rgba(10, 12, 16, 0.55); padding: 14px; border-radius: var(--radius-md); border: 1px solid var(--border-color); display: flex; flex-direction: column; gap: 8px;">
-            <div style="font-weight: 600; color: #fde68a;">📂 Or import an image folder</div>
+            <div style="font-weight: 600; color: #fde68a;">Or import an image folder</div>
             <div style="display: flex; gap: 8px;">
               <input type="text" id="import-dir-input" class="form-input mono" placeholder="Folder with images (+ optional .txt captions)" style="flex: 1; font-size: 0.8rem;" />
-              <button type="button" class="btn-secondary btn-browse-folder" data-target="import-dir-input" style="padding: 8px 10px; font-size: 0.8rem; white-space: nowrap;">📁</button>
+              <button type="button" class="btn-secondary btn-browse-folder" data-target="import-dir-input" style="padding: 8px 10px; font-size: 0.8rem; white-space: nowrap;">Browse</button>
             </div>
             <button class="btn-secondary" id="btn-import-images" style="padding: 8px;">Import & fit images</button>
           </div>
@@ -262,11 +241,11 @@
             <option value="tags">Booru-style tags (anime/SD1.5)</option>
             <option value="hybrid">Tags + sentence</option>
           </select>
-          <button class="btn-primary" id="btn-batch-caption">✨ Auto-caption missing (Ollama)</button>
-          <button class="btn-secondary" id="btn-batch-recaption" title="Re-caption every image, overwriting existing captions">♻️ Re-caption all</button>
-          <button class="btn-secondary" id="btn-dataset-audit">🔍 Audit dataset</button>
-          <button class="btn-secondary" id="btn-export-kohya">📦 Export dataset</button>
-          <button class="btn-secondary" id="btn-refresh-gallery">🔄</button>
+          <button class="btn-primary" id="btn-batch-caption">Auto-caption missing (Ollama)</button>
+          <button class="btn-secondary" id="btn-batch-recaption" title="Re-caption every image, overwriting existing captions">Re-caption all</button>
+          <button class="btn-secondary" id="btn-dataset-audit">Audit dataset</button>
+          <button class="btn-secondary" id="btn-export-kohya">Export dataset</button>
+          <button class="btn-secondary" id="btn-refresh-gallery" title="Reload the image list">Refresh</button>
         </div>
       </div>
 
@@ -293,7 +272,7 @@
           <div class="chat-history" id="chat-history">
             <!-- Initial welcome message -->
             <div class="chat-message supervisor">
-              <div class="msg-avatar">⚡</div>
+              <div class="msg-avatar">A</div>
               <div class="msg-bubble">
 Welcome to **Geekatplay LoRA Maker** by Vladimir Chopine (Geekatplay Studio)!
 
@@ -311,10 +290,10 @@ Select a preset or ask me anything to get started!
 
           <!-- Quick Prompts Chips -->
           <div class="quick-prompts">
-            <button class="prompt-chip" data-prompt="Check hardware profile and GPU VRAM recommendations">💻 Hardware & GPU Specs</button>
-            <button class="prompt-chip" data-prompt="Audit dataset readiness for LoRA training">🔍 Audit dataset</button>
-            <button class="prompt-chip" data-prompt="Generate 3-scene storyboard script with dynamic cinematic cues">📜 Generate Storyboard</button>
-            <button class="prompt-chip" data-prompt="Recommend optimal trigger tokens and prompt descriptors">🎨 Style & Trigger Advice</button>
+            <button class="prompt-chip" data-prompt="Check hardware profile and GPU VRAM recommendations">Hardware & GPU Specs</button>
+            <button class="prompt-chip" data-prompt="Audit dataset readiness for LoRA training">Audit dataset</button>
+            <button class="prompt-chip" data-prompt="Generate 3-scene storyboard script with dynamic cinematic cues">Generate Storyboard</button>
+            <button class="prompt-chip" data-prompt="Recommend optimal trigger tokens and prompt descriptors">Style & Trigger Advice</button>
           </div>
 
           <!-- Input bar -->
@@ -327,7 +306,7 @@ Select a preset or ask me anything to get started!
         <!-- Right: Storyboard Script Sidepanel -->
         <div class="script-sidepanel glass-panel">
           <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border-color); padding-bottom: 12px;">
-            <h3 style="font-size: 1rem; color: #fde68a;">🎬 Storyboard Script (JSON)</h3>
+            <h3 style="font-size: 1rem; color: #fde68a;">Storyboard Script (JSON)</h3>
             <button class="btn-secondary" id="btn-copy-script" style="padding: 4px 10px; font-size: 0.78rem;">Copy JSON</button>
           </div>
           <p style="font-size: 0.8rem; color: var(--text-dim);">
@@ -345,7 +324,7 @@ Select a preset or ask me anything to get started!
         
         <!-- Left: Configuration & Model Architecture -->
         <div class="glass-panel" style="padding: 24px; display: flex; flex-direction: column; gap: 20px;">
-          <h2 class="panel-title">⚡ LoRA Pipeline Configuration</h2>
+          <h2 class="panel-title">LoRA Pipeline Configuration</h2>
 
           <!-- Architecture selector (rendered from /api/training/capabilities) -->
           <div class="form-group">
@@ -353,9 +332,9 @@ Select a preset or ask me anything to get started!
               <label class="form-label" style="margin-bottom: 0;">Target architecture</label>
               <div class="model-filters" style="display: flex; gap: 6px;">
                 <button type="button" class="prompt-chip active-filter" data-filter="all" style="padding: 4px 10px; font-size: 0.75rem;">All</button>
-                <button type="button" class="prompt-chip" data-filter="image" style="padding: 4px 10px; font-size: 0.75rem;">🖼️ Image</button>
-                <button type="button" class="prompt-chip" data-filter="video" style="padding: 4px 10px; font-size: 0.75rem;">🎞️ Video</button>
-                <button type="button" class="prompt-chip" data-filter="available" style="padding: 4px 10px; font-size: 0.75rem; color: #34d399;">✅ Trainable here</button>
+                <button type="button" class="prompt-chip" data-filter="image" style="padding: 4px 10px; font-size: 0.75rem;">Image</button>
+                <button type="button" class="prompt-chip" data-filter="video" style="padding: 4px 10px; font-size: 0.75rem;">Video</button>
+                <button type="button" class="prompt-chip" data-filter="available" style="padding: 4px 10px; font-size: 0.75rem; color: #34d399;">Trainable here</button>
               </div>
             </div>
             <div class="model-selection-cards" id="model-cards-container" style="max-height: 300px; overflow-y: auto; padding-right: 4px;">
@@ -451,13 +430,13 @@ Select a preset or ask me anything to get started!
           <div class="form-group">
             <label class="form-label" for="train-exec-mode">Execution</label>
             <select id="train-exec-mode" class="form-select" style="border-color: var(--amber-primary);">
-              <option value="real_gpu">🔥 Train now (real gradient descent, verified output)</option>
-              <option value="validate_only">⚡ Validate only (checks dataset, trainer and base model; writes no weights)</option>
+              <option value="real_gpu">Train now (real gradient descent, verified output)</option>
+              <option value="validate_only">Validate only (checks dataset, trainer and base model; writes no weights)</option>
             </select>
           </div>
 
           <div class="form-group">
-            <label class="form-label" for="train-framing-mode">📐 Image fitting</label>
+            <label class="form-label" for="train-framing-mode">Image fitting</label>
             <select id="train-framing-mode" class="form-select">
               <option value="bucket" selected>Aspect buckets (keeps the native ratio, dims ×64 — no distortion)</option>
               <option value="pad">Pad / letterbox (keeps 100% of the picture, adds borders)</option>
@@ -474,18 +453,14 @@ Select a preset or ask me anything to get started!
           <div id="training-preflight-error-banner" style="display: none;"></div>
 
           <div style="display: flex; gap: 10px;">
-            <button class="btn-secondary" id="btn-audit-dataset" style="flex: 1;">
-              🔍 Audit dataset
-            </button>
-            <button class="btn-cut" id="btn-start-training" style="flex: 2; padding: 12px;">
-              🚀 Start training
-            </button>
+            <button class="btn-secondary" id="btn-audit-dataset" style="flex: 1;">Audit dataset</button>
+            <button class="btn-cut" id="btn-start-training" style="flex: 2; padding: 12px;">Start training</button>
           </div>
         </div>
 
         <!-- Right: Live Training Monitor & Loss Logs -->
         <div class="glass-panel" style="padding: 24px; display: flex; flex-direction: column; gap: 16px;">
-          <h2 class="panel-title">📊 Live Training Telemetry</h2>
+          <h2 class="panel-title">Live Training Telemetry</h2>
 
           <div id="training-error-banner" style="display: none;"></div>
 
@@ -493,7 +468,7 @@ Select a preset or ask me anything to get started!
             <span id="training-status-text" class="mono" style="color: var(--cyan-accent); font-weight: 600;">Status: IDLE</span>
             <span id="training-loss-text" class="mono" style="color: #fde68a;">Loss: —</span>
             <span id="training-eta-text" class="mono" style="color: var(--text-dim); font-size: 0.8rem;"></span>
-            <button class="btn-secondary" id="btn-stop-training" style="padding: 4px 10px; font-size: 0.75rem; display: none; color: #f87171;">⏹ Stop</button>
+            <button class="btn-secondary" id="btn-stop-training" style="padding: 4px 10px; font-size: 0.75rem; display: none; color: #f87171;">Stop</button>
           </div>
 
           <div class="progress-bar-container">
@@ -503,7 +478,7 @@ Select a preset or ask me anything to get started!
           <!-- Real-Time Loss Curve Canvas -->
           <div style="background: rgba(0, 0, 0, 0.45); border-radius: var(--radius-sm); padding: 12px; border: 1px solid var(--border-color);">
             <div style="display: flex; justify-content: space-between; align-items: center; font-size: 0.76rem; color: var(--text-dim); margin-bottom: 6px;">
-              <span style="font-weight: 600; color: #fde68a;">📈 Real-Time Training Loss Curve</span>
+              <span style="font-weight: 600; color: #fde68a;">Real-Time Training Loss Curve</span>
               <span id="loss-chart-minmax" class="mono">Steps: 0 | Min: -- | Max: --</span>
             </div>
             <canvas id="training-loss-chart" width="480" height="130" style="width: 100%; height: 130px; display: block; border-radius: 4px; background: #07090e;"></canvas>
@@ -519,9 +494,7 @@ Select a preset or ask me anything to get started!
           <div style="font-size: 0.75rem; color: var(--text-dim); line-height: 1.4;">
             Adapters are saved as Kohya-format <code>.safetensors</code> in <code>Training/output/</code> (loadable in ComfyUI, A1111/Forge, diffusers) with a <code>.metrics.json</code> provenance file.
           </div>
-          <button class="btn-primary" id="btn-goto-testing" style="padding: 10px; width: 100%;">
-            🧪 Open Evaluate & Test
-          </button>
+          <button class="btn-primary" id="btn-goto-testing" style="padding: 10px; width: 100%;">Open Evaluate & Test</button>
         </div>
 
       </div>
@@ -533,14 +506,12 @@ Select a preset or ask me anything to get started!
         <div class="glass-panel" style="padding: 22px;">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; flex-wrap: wrap; gap: 10px;">
             <div>
-              <h2 class="panel-title" style="margin-bottom: 2px;">🔬 Dataset preprocessing manifest</h2>
+              <h2 class="panel-title" style="margin-bottom: 2px;">Dataset preprocessing manifest</h2>
               <div style="font-size: 0.8rem; color: var(--text-dim);">
                 Every image: source size, fitted bucket size, whether it was upscaled, and its caption. Written at export / training start.
               </div>
             </div>
-            <button class="btn-secondary" id="btn-refresh-manifest" style="padding: 6px 12px; font-size: 0.8rem;">
-              🔄 Refresh Manifest
-            </button>
+            <button class="btn-secondary" id="btn-refresh-manifest" style="padding: 6px 12px; font-size: 0.8rem;">Refresh Manifest</button>
           </div>
 
           <!-- Manifest Metric Pills -->
@@ -566,7 +537,7 @@ Select a preset or ask me anything to get started!
           <!-- Expandable Image Preprocessing Table -->
           <details style="background: rgba(10, 12, 16, 0.5); border-radius: var(--radius-sm); border: 1px solid var(--border-color); padding: 12px;">
             <summary style="cursor: pointer; font-weight: 600; color: #fde68a; display: flex; align-items: center; justify-content: space-between;">
-              <span>📋 View Frame-by-Frame Preprocessing Manifest Table</span>
+              <span>View Frame-by-Frame Preprocessing Manifest Table</span>
               <span style="font-size: 0.75rem; color: var(--text-dim);">Click to inspect all frames</span>
             </summary>
             <div style="max-height: 280px; overflow-y: auto; margin-top: 12px;">
@@ -593,14 +564,12 @@ Select a preset or ask me anything to get started!
         <div class="glass-panel" style="padding: 22px;">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; flex-wrap: wrap; gap: 10px;">
             <div>
-              <h2 class="panel-title" style="margin-bottom: 2px;">🏛️ Trained LoRAs (Training/output/)</h2>
+              <h2 class="panel-title" style="margin-bottom: 2px;">Trained LoRAs (Training/output/)</h2>
               <div style="font-size: 0.8rem; color: var(--text-dim);">
                 Every .safetensors in the output folder, with provenance (trained here / external), architecture and engine.
               </div>
             </div>
-            <button class="btn-secondary" id="btn-refresh-vault" style="padding: 6px 12px; font-size: 0.8rem;">
-              🔄 Refresh Vault
-            </button>
+            <button class="btn-secondary" id="btn-refresh-vault" style="padding: 6px 12px; font-size: 0.8rem;">Refresh Vault</button>
           </div>
 
           <div style="overflow-x: auto;">
@@ -636,7 +605,7 @@ Select a preset or ask me anything to get started!
           <div style="display: flex; align-items: center; gap: 14px; flex: 1; min-width: 300px; flex-wrap: wrap;">
             <!-- Base SDXL Checkpoint Selector -->
             <div style="display: flex; align-items: center; gap: 8px;">
-              <label class="form-label" style="margin: 0; white-space: nowrap;" for="test-base-ckpt-select">🏛️ Base checkpoint:</label>
+              <label class="form-label" style="margin: 0; white-space: nowrap;" for="test-base-ckpt-select">Base checkpoint:</label>
               <select id="test-base-ckpt-select" class="form-select mono" style="min-width: 260px; max-width: 320px;">
                 <option value="">Loading checkpoints…</option>
               </select>
@@ -644,19 +613,17 @@ Select a preset or ask me anything to get started!
 
             <!-- LoRA Model Selector -->
             <div style="display: flex; align-items: center; gap: 8px; flex: 1;">
-              <label class="form-label" style="margin: 0; white-space: nowrap;" for="eval-model-select">🎯 LoRA:</label>
+              <label class="form-label" style="margin: 0; white-space: nowrap;" for="eval-model-select">LoRA:</label>
               <select id="eval-model-select" class="form-select mono" style="flex: 1; min-width: 260px;">
                 <option value="">Scanning Training/output/...</option>
               </select>
             </div>
-            <button class="btn-secondary" id="btn-eval-refresh" title="Refresh Models & Metrics">🔄 Refresh</button>
+            <button class="btn-secondary" id="btn-eval-refresh" title="Refresh Models & Metrics">Refresh</button>
           </div>
 
           <div style="display: flex; align-items: center; gap: 12px;">
             <span id="eval-comfy-status" class="eval-badge">ComfyUI</span>
-            <button class="btn-cut" id="btn-deploy-comfyui" style="padding: 8px 16px; font-size: 0.85rem;">
-              🚀 Deploy to ComfyUI
-            </button>
+            <button class="btn-cut" id="btn-deploy-comfyui" style="padding: 8px 16px; font-size: 0.85rem;">Deploy to ComfyUI</button>
           </div>
         </div>
 
@@ -709,10 +676,10 @@ Select a preset or ask me anything to get started!
           <div class="glass-panel" style="padding: 22px; display: flex; flex-direction: column; gap: 16px;">
             <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
               <div>
-                <h2 class="panel-title" style="margin-bottom: 2px;">🧪 Suggested test prompts</h2>
+                <h2 class="panel-title" style="margin-bottom: 2px;">Suggested test prompts</h2>
                 <div style="font-size: 0.8rem; color: var(--text-dim);">Built from your trigger token, style notes and the most common caption words.</div>
               </div>
-              <button class="btn-secondary" id="btn-llm-prompts" style="padding: 5px 10px; font-size: 0.75rem; white-space: nowrap;" title="Ask the local Ollama LLM for 3 more ideas">🤖 More (LLM)</button>
+              <button class="btn-secondary" id="btn-llm-prompts" style="padding: 5px 10px; font-size: 0.75rem; white-space: nowrap;" title="Ask the local Ollama LLM for 3 more ideas">More (LLM)</button>
             </div>
             <div class="prompts-container" id="suggested-prompts-list">
               <div style="padding: 20px; text-align: center; color: var(--text-dim);">Loading…</div>
@@ -722,15 +689,15 @@ Select a preset or ask me anything to get started!
           <div class="glass-panel" style="padding: 22px; display: flex; flex-direction: column; gap: 16px;">
             <div style="display: flex; justify-content: space-between; align-items: center;">
               <div>
-                <h2 class="panel-title" style="margin-bottom: 2px;">🎨 Test bench</h2>
+                <h2 class="panel-title" style="margin-bottom: 2px;">Test bench</h2>
                 <div style="font-size: 0.8rem; color: var(--text-dim);">Real diffusers inference on the selected base checkpoint. Compare the untouched base model with your LoRA on the same seed.</div>
               </div>
-              <button class="btn-secondary" id="btn-download-test-cel" style="display: none; padding: 6px 12px; font-size: 0.8rem;">💾 Save image</button>
+              <button class="btn-secondary" id="btn-download-test-cel" style="display: none; padding: 6px 12px; font-size: 0.8rem;">Save image</button>
             </div>
 
             <div class="test-bench-viewport" id="test-bench-viewport">
               <div class="test-bench-placeholder">
-                <div class="icon">🖼️</div>
+                
                 <h3>Nothing rendered yet</h3>
                 <p style="font-size: 0.82rem;">Pick a prompt on the left or write your own, then render or run a strength comparison.</p>
               </div>
@@ -761,7 +728,7 @@ Select a preset or ask me anything to get started!
                 <div class="form-group">
                   <div style="display: flex; justify-content: space-between; align-items: center;">
                     <label class="form-label" for="test-seed-input" style="margin: 0;">Seed</label>
-                    <button class="btn-icon" id="btn-random-seed" style="padding: 2px 6px; font-size: 0.75rem;" title="Randomize seed">🎲</button>
+                    <button class="btn-icon" id="btn-random-seed" style="padding: 2px 6px; font-size: 0.75rem;" title="Randomize seed">Random</button>
                   </div>
                   <input type="number" id="test-seed-input" class="form-input mono" value="42" style="margin-top: 6px;" />
                 </div>
@@ -790,18 +757,41 @@ Select a preset or ask me anything to get started!
               </div>
 
               <div style="display: flex; gap: 10px; margin-top: 6px;">
-                <button class="btn-cut" id="btn-render-test-cel" style="flex: 1.2; padding: 12px;">🎨 Render</button>
-                <button class="btn-secondary" id="btn-compare-ab" style="flex: 1; padding: 12px; border-color: var(--amber-primary); color: #fde68a; font-weight: 600;" title="Same seed at every strength listed above, with pixel-difference metrics">⚖️ Compare base vs LoRA</button>
+                <button class="btn-cut" id="btn-render-test-cel" style="flex: 1.2; padding: 12px;">Render</button>
+                <button class="btn-secondary" id="btn-compare-ab" style="flex: 1; padding: 12px; border-color: var(--amber-primary); color: #fde68a; font-weight: 600;" title="Same seed at every strength listed above, with pixel-difference metrics">Compare base vs LoRA</button>
               </div>
             </div>
           </div>
 
         </div>
 
+        <!-- Model card: how to use this LoRA (README, snippets, test script) -->
+        <div class="glass-panel" style="padding: 22px; display: flex; flex-direction: column; gap: 14px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
+            <div>
+              <h2 class="panel-title" style="margin-bottom: 2px;">How to use this LoRA</h2>
+              <div style="font-size: 0.8rem; color: var(--text-dim);">README, copy-paste usage for ComfyUI / A1111-Forge / diffusers, dataset-derived test prompts and a runnable test script are written next to the adapter.</div>
+            </div>
+            <div style="display: flex; gap: 8px;">
+              <button class="btn-secondary" id="btn-card-regenerate" title="Rewrite the README, prompts, ComfyUI workflow and test script from the current dataset">Regenerate files</button>
+              <button class="btn-secondary" id="btn-card-copy-readme" title="Copy the README markdown">Copy README</button>
+            </div>
+          </div>
+          <div id="card-files" style="display: flex; gap: 6px; flex-wrap: wrap;"></div>
+          <div class="usage-tabs">
+            <button class="usage-tab active" data-usage="comfyui">ComfyUI</button>
+            <button class="usage-tab" data-usage="a1111_forge">A1111 / Forge</button>
+            <button class="usage-tab" data-usage="diffusers">diffusers (Python)</button>
+            <button class="usage-tab" data-usage="readme">README</button>
+          </div>
+          <div style="display: flex; justify-content: flex-end;"><button class="btn-ghost" id="btn-card-copy-snippet" style="min-height: 26px; font-size: 0.76rem;">Copy</button></div>
+          <pre class="code-block mono" id="card-snippet">Select a usable LoRA to see its usage instructions.</pre>
+        </div>
+
         <!-- Bottom: Detailed Tensor Layers Breakdown Accordion -->
         <details class="glass-panel" style="padding: 18px 24px;">
           <summary style="cursor: pointer; font-weight: 600; color: #fde68a; display: flex; align-items: center; gap: 8px;">
-            <span>🔬 Detailed LoRA Tensor Layer Breakdown & Frobenius Norms</span>
+            <span>Detailed LoRA Tensor Layer Breakdown & Frobenius Norms</span>
             <span style="font-size: 0.75rem; color: var(--text-dim); margin-left: auto;">Click to expand</span>
           </summary>
           <div class="tensor-table-wrap">
@@ -831,7 +821,7 @@ Select a preset or ask me anything to get started!
   <div class="modal-overlay" id="new-project-modal">
     <div class="modal-card glass-panel" style="max-width: 580px;">
       <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-        <h2 style="font-size: 1.25rem; color: #fde68a;">🎬 New project</h2>
+        <h2 style="font-size: 1.25rem; color: #fde68a;">New project</h2>
         <span style="font-size: 0.75rem; color: var(--text-dim);">Geekatplay Studio</span>
       </div>
       <p style="font-size: 0.82rem; color: var(--text-muted); line-height: 1.4; margin-bottom: 12px;">
@@ -846,11 +836,11 @@ Select a preset or ask me anything to get started!
         </label>
         <div class="preset-chips-row" id="modal-preset-chips" style="display: flex; flex-wrap: wrap; gap: 6px;">
           <!-- Dynamically populated or fallback presets -->
-          <button type="button" class="preset-chip" data-preset="photoreal_portrait">👤 Photoreal person</button>
-          <button type="button" class="preset-chip" data-preset="anime_manga">✨ Anime</button>
-          <button type="button" class="preset-chip" data-preset="stylized_3d">🧸 3D Feature</button>
-          <button type="button" class="preset-chip" data-preset="vintage_cartoon">🎞️ Vintage animation</button>
-          <button type="button" class="preset-chip" data-preset="environment_concept">🪐 Concept Art</button>
+          <button type="button" class="preset-chip" data-preset="photoreal_portrait">Photoreal person</button>
+          <button type="button" class="preset-chip" data-preset="anime_manga">Anime</button>
+          <button type="button" class="preset-chip" data-preset="stylized_3d">3D Feature</button>
+          <button type="button" class="preset-chip" data-preset="vintage_cartoon">Vintage animation</button>
+          <button type="button" class="preset-chip" data-preset="environment_concept">Concept Art</button>
           <button type="button" class="preset-chip" data-preset="product_design">⌚ Product</button>
         </div>
       </div>
@@ -917,7 +907,7 @@ Select a preset or ask me anything to get started!
     <div class="modal-card glass-panel" style="max-width: 620px;">
       <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border-color); padding-bottom: 10px; margin-bottom: 14px;">
         <div style="display: flex; align-items: center; gap: 8px;">
-          <span style="font-size: 1.3rem;">⚡</span>
+          <span style="font-size: 1.3rem;"></span>
           <h2 style="font-size: 1.2rem; color: #fde68a;">Hardware Profile & Adaptive Engine</h2>
         </div>
         <button type="button" class="btn-ghost" id="btn-close-hw-modal" style="font-size: 1.1rem; line-height: 1;">✕</button>
@@ -929,7 +919,7 @@ Select a preset or ask me anything to get started!
             <div style="font-size: 0.75rem; color: var(--text-dim); text-transform: uppercase;">Detected Graphics Hardware</div>
             <div style="font-size: 1.1rem; font-weight: 700; color: #f8fafc;" id="hw-modal-gpu-name">Detecting...</div>
           </div>
-          <div id="hw-modal-tier-badge" style="padding: 4px 10px; border-radius: 9999px; font-size: 0.75rem; font-weight: 700; background: rgba(16, 185, 129, 0.2); color: #10b981; border: 1px solid #10b981;">
+          <div id="hw-modal-tier-badge" style="padding: 4px 10px; border-radius: 3px; font-size: 0.75rem; font-weight: 700; background: rgba(16, 185, 129, 0.2); color: #10b981; border: 1px solid #10b981;">
             Ultra Tier
           </div>
         </div>
@@ -960,7 +950,7 @@ Select a preset or ask me anything to get started!
   <!-- MODAL: ABOUT GEEKATPLAY STUDIO -->
   <div class="modal-overlay" id="about-modal">
     <div class="modal-card glass-panel" style="max-width: 540px; text-align: center; padding: 28px 24px;">
-      <div style="font-size: 2.4rem; margin-bottom: 8px;">⚡</div>
+      <div style="font-size: 2.4rem; margin-bottom: 8px;"></div>
       <h2 style="font-size: 1.4rem; color: #fde68a; margin-bottom: 4px;">Geekatplay LoRA Maker</h2>
       <div style="font-size: 0.85rem; color: var(--cyan-accent); font-weight: 600; margin-bottom: 14px;">Universal LoRA Studio & Multi-Agent Creative Engine</div>
       <p style="font-size: 0.85rem; color: var(--text-muted); line-height: 1.5; margin-bottom: 16px;">
@@ -970,13 +960,13 @@ Select a preset or ask me anything to get started!
 
       <div style="display: flex; justify-content: center; gap: 10px; margin-bottom: 20px;">
         <a href="https://github.com/GeekatplayStudio/LoraMaker.git" target="_blank" class="btn-primary" style="text-decoration: none; display: inline-flex; align-items: center; gap: 6px; font-size: 0.82rem;">
-          <span>⭐</span> GitHub Repository
+           GitHub Repository
         </a>
         <button type="button" class="btn-secondary" id="btn-close-about-modal" style="font-size: 0.82rem;">Close</button>
       </div>
 
       <div style="font-size: 0.72rem; color: var(--text-dim); border-top: 1px solid var(--border-color); padding-top: 12px;">
-        Version 2.0.0 • Hardware Auto-Adaptive • MIT / Open Source
+        Version 3.1.0 • MIT / Open Source
       </div>
     </div>
   </div>
@@ -986,7 +976,7 @@ Select a preset or ask me anything to get started!
     <div class="modal-card glass-panel" style="max-width: 680px; width: 92%; max-height: 90vh; overflow-y: auto;">
       <div class="modal-header" style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border-color); padding-bottom: 12px; margin-bottom: 16px;">
         <div style="display: flex; align-items: center; gap: 10px;">
-          <span style="font-size: 1.4rem;">⚙️</span>
+          <span style="font-size: 1.4rem;"></span>
           <div>
             <h3 style="margin: 0; font-size: 1.1rem; color: #fff;">System Storage & Model Paths</h3>
             <div style="font-size: 0.75rem; color: var(--text-dim);">Point to your existing model libraries and configure safe download directories</div>
@@ -997,7 +987,7 @@ Select a preset or ask me anything to get started!
 
       <!-- Drive Storage Protection Notice -->
       <div style="background: rgba(245, 158, 11, 0.08); border: 1px solid rgba(245, 158, 11, 0.3); border-radius: 8px; padding: 12px; margin-bottom: 16px;">
-        <div style="font-size: 0.82rem; color: #fbbf24; font-weight: 600; margin-bottom: 4px;">🛡️ Drive Overfill Protection</div>
+        <div style="font-size: 0.82rem; color: #fbbf24; font-weight: 600; margin-bottom: 4px;">Drive Overfill Protection</div>
         <div style="font-size: 0.76rem; color: var(--text-dim); line-height: 1.4;">
           Diffusion models are large. Downloads, the HuggingFace cache (<code>HF_HOME</code>) and the PyTorch cache (<code>TORCH_HOME</code>) go to the download folder you choose here. Existing ComfyUI / A1111 model folders can be added as search paths without copying anything.
         </div>
@@ -1019,12 +1009,8 @@ Select a preset or ask me anything to get started!
               <div style="font-size: 0.74rem; color: var(--text-dim);">Add directories from any drive (e.g. D:\, F:\, K:\). All checkpoints, UNets, and LoRAs will be indexed together.</div>
             </div>
             <div style="display: flex; gap: 8px;">
-              <button type="button" class="btn-primary" id="btn-add-model-folder" style="padding: 5px 12px; font-size: 0.76rem; display: flex; align-items: center; gap: 6px;">
-                <span>➕</span> Add Model Folder
-              </button>
-              <button type="button" class="btn-secondary" id="btn-scan-models" style="padding: 5px 12px; font-size: 0.76rem; white-space: nowrap;">
-                🔍 Scan All
-              </button>
+              <button type="button" class="btn-primary" id="btn-add-model-folder" style="padding: 5px 12px; font-size: 0.76rem; display: flex; align-items: center; gap: 6px;">Add Model Folder</button>
+              <button type="button" class="btn-secondary" id="btn-scan-models" style="padding: 5px 12px; font-size: 0.76rem; white-space: nowrap;">Scan All</button>
             </div>
           </div>
 
@@ -1047,9 +1033,7 @@ Select a preset or ask me anything to get started!
           </div>
           <div style="display: flex; gap: 8px;">
             <input type="text" id="cfg-download-dir" class="form-input mono" placeholder="folder for downloads and HuggingFace cache" style="font-size: 0.82rem; flex: 1;" />
-            <button type="button" class="btn-secondary btn-browse-folder" data-target="cfg-download-dir" style="padding: 6px 12px; font-size: 0.78rem; white-space: nowrap;">
-              📁 Browse...
-            </button>
+            <button type="button" class="btn-secondary btn-browse-folder" data-target="cfg-download-dir" style="padding: 6px 12px; font-size: 0.78rem; white-space: nowrap;">Browse...</button>
           </div>
           <small style="color: var(--text-dim); font-size: 0.74rem;">Any newly downloaded models will be saved here. Never touches C: drive.</small>
         </div>
@@ -1062,9 +1046,7 @@ Select a preset or ask me anything to get started!
           </div>
           <div style="display: flex; gap: 8px;">
             <input type="text" id="cfg-comfyui-root" class="form-input mono" placeholder="ComfyUI folder that contains models/ (optional)" style="font-size: 0.82rem; flex: 1;" />
-            <button type="button" class="btn-secondary btn-browse-folder" data-target="cfg-comfyui-root" style="padding: 6px 12px; font-size: 0.78rem; white-space: nowrap;">
-              📁 Browse...
-            </button>
+            <button type="button" class="btn-secondary btn-browse-folder" data-target="cfg-comfyui-root" style="padding: 6px 12px; font-size: 0.78rem; white-space: nowrap;">Browse...</button>
           </div>
         </div>
 
@@ -1076,9 +1058,7 @@ Select a preset or ask me anything to get started!
           </div>
           <div style="display: flex; gap: 8px;">
             <input type="text" id="cfg-kohya-root" class="form-input mono" placeholder="path to kohya_ss or sd-scripts (optional, for FLUX/SD3)" style="font-size: 0.82rem; flex: 1;" />
-            <button type="button" class="btn-secondary btn-browse-folder" data-target="cfg-kohya-root" style="padding: 6px 12px; font-size: 0.78rem; white-space: nowrap;">
-              📁 Browse...
-            </button>
+            <button type="button" class="btn-secondary btn-browse-folder" data-target="cfg-kohya-root" style="padding: 6px 12px; font-size: 0.78rem; white-space: nowrap;">Browse...</button>
           </div>
         </div>
 
@@ -1092,6 +1072,25 @@ Select a preset or ask me anything to get started!
           <small style="color: var(--text-dim); font-size: 0.74rem;">Needed only for FLUX / SD3 training. SD1.5 and SDXL use the built-in trainer in this app's own environment.</small>
         </div>
 
+        <!-- musubi-tuner root -->
+        <div class="form-group">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+            <label class="form-label" for="cfg-musubi-root" style="margin-bottom: 0;">musubi-tuner directory (Z-Image, Qwen-Image, Wan, MiniMax-H3)</label>
+            <span id="status-musubi" style="font-size: 0.75rem;"></span>
+          </div>
+          <div style="display: flex; gap: 8px;">
+            <input type="text" id="cfg-musubi-root" class="form-input mono" placeholder="path to musubi-tuner checkout (optional; install_musubi.ps1 fills this in)" style="font-size: 0.82rem; flex: 1;" />
+            <button type="button" class="btn-secondary btn-browse-folder" data-target="cfg-musubi-root" style="padding: 6px 12px; font-size: 0.78rem; white-space: nowrap;">Browse...</button>
+          </div>
+        </div>
+        <div class="form-group">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+            <label class="form-label" for="cfg-musubi-python" style="margin-bottom: 0;">Python interpreter for musubi-tuner (its own venv)</label>
+            <span id="status-musubi-python" style="font-size: 0.75rem;"></span>
+          </div>
+          <input type="text" id="cfg-musubi-python" class="form-input mono" placeholder="auto-detected: external/musubi_venv/Scripts/python.exe" style="font-size: 0.82rem;" />
+        </div>
+
         <div id="runtime-status-box" style="font-size: 0.78rem; background: rgba(0,0,0,0.3); border: 1px solid var(--border-color); border-radius: 8px; padding: 10px 12px; color: var(--text-dim);">Trainer status: checking…</div>
 
         <!-- Ollama Host -->
@@ -1103,12 +1102,10 @@ Select a preset or ask me anything to get started!
 
       <!-- Modal Footer -->
       <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 20px; border-top: 1px solid var(--border-color); padding-top: 14px;">
-        <button type="button" class="btn-secondary" id="btn-autodetect-paths" style="font-size: 0.8rem;">
-          ⚡ Auto-Detect Local Paths
-        </button>
+        <button type="button" class="btn-secondary" id="btn-autodetect-paths" style="font-size: 0.8rem;">Auto-Detect Local Paths</button>
         <div style="display: flex; gap: 10px;">
           <button type="button" class="btn-secondary" id="btn-cancel-settings" style="font-size: 0.82rem;">Cancel</button>
-          <button type="button" class="btn-primary" id="btn-save-settings" style="font-size: 0.82rem;">💾 Save & Apply Paths</button>
+          <button type="button" class="btn-primary" id="btn-save-settings" style="font-size: 0.82rem;">Save & Apply Paths</button>
         </div>
       </div>
     </div>
@@ -1121,7 +1118,7 @@ Select a preset or ask me anything to get started!
       <!-- Modal Header -->
       <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border-color); padding-bottom: 12px; margin-bottom: 12px;">
         <div style="display: flex; align-items: center; gap: 10px;">
-          <span style="font-size: 1.5rem;">📂</span>
+          <span style="font-size: 1.5rem;"></span>
           <div>
             <h3 style="margin: 0; font-size: 1.15rem; color: #fff;">File System Directory Explorer</h3>
             <div style="font-size: 0.75rem; color: var(--text-dim);" id="browser-target-label">Navigating storage drives and directories</div>
@@ -1132,19 +1129,11 @@ Select a preset or ask me anything to get started!
 
       <!-- Navigation & Path Toolbar -->
       <div style="display: flex; gap: 8px; align-items: center; margin-bottom: 10px;">
-        <button type="button" class="btn-secondary" id="btn-browser-up" title="Up one level (Parent directory)" style="padding: 6px 12px; font-size: 0.82rem;">
-          ⬆️ Up
-        </button>
-        <button type="button" class="btn-secondary" id="btn-browser-drives" title="Jump to Drives Overview" style="padding: 6px 12px; font-size: 0.82rem;">
-          💽 Drives
-        </button>
-        <button type="button" class="btn-secondary" id="btn-browser-refresh" title="Refresh folder" style="padding: 6px 10px; font-size: 0.82rem;">
-          🔄
-        </button>
+        <button type="button" class="btn-secondary" id="btn-browser-up" title="Up one level (Parent directory)" style="padding: 6px 12px; font-size: 0.82rem;">Up</button>
+        <button type="button" class="btn-secondary" id="btn-browser-drives" title="Jump to Drives Overview" style="padding: 6px 12px; font-size: 0.82rem;">Drives</button>
+        <button type="button" class="btn-secondary" id="btn-browser-refresh" title="Refresh folder" style="padding: 6px 10px; font-size: 0.82rem;">Refresh</button>
         <input type="text" id="browser-path-input" class="form-input mono" placeholder="Current directory path..." style="flex: 1; font-size: 0.82rem; padding: 6px 10px;" />
-        <button type="button" class="btn-secondary" id="btn-browser-go" style="padding: 6px 12px; font-size: 0.82rem;">
-          Go
-        </button>
+        <button type="button" class="btn-secondary" id="btn-browser-go" style="padding: 6px 12px; font-size: 0.82rem;">Go</button>
       </div>
 
       <!-- Breadcrumbs Bar -->
@@ -1174,7 +1163,7 @@ Select a preset or ask me anything to get started!
         <!-- Right Main: Subdirectories & Search Filter -->
         <div style="flex: 1; display: flex; flex-direction: column; gap: 10px; min-width: 0;">
           <div style="display: flex; gap: 8px;">
-            <input type="text" id="browser-filter-input" class="form-input" placeholder="🔍 Type to filter folders in current directory..." style="font-size: 0.82rem; padding: 6px 10px; flex: 1;" />
+            <input type="text" id="browser-filter-input" class="form-input" placeholder=" Type to filter folders in current directory..." style="font-size: 0.82rem; padding: 6px 10px; flex: 1;" />
           </div>
 
           <!-- Folders Viewport List -->
@@ -1195,9 +1184,7 @@ Select a preset or ask me anything to get started!
         </div>
         <div style="display: flex; gap: 10px;">
           <button type="button" class="btn-secondary" id="btn-browser-cancel" style="font-size: 0.82rem;">Cancel</button>
-          <button type="button" class="btn-primary" id="btn-browser-select" style="font-size: 0.85rem; padding: 8px 18px;">
-            ✅ Select This Folder
-          </button>
+          <button type="button" class="btn-primary" id="btn-browser-select" style="font-size: 0.85rem; padding: 8px 18px;">Select This Folder</button>
         </div>
       </div>
 
@@ -1211,16 +1198,14 @@ Select a preset or ask me anything to get started!
       <!-- Modal Header -->
       <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border-color); padding-bottom: 12px; margin-bottom: 14px;">
         <div style="display: flex; align-items: center; gap: 10px;">
-          <span style="font-size: 1.4rem;">🖥️</span>
+          <span style="font-size: 1.4rem;"></span>
           <div>
             <h3 style="margin: 0; font-size: 1.15rem; color: #fff;">System Error & Diagnostics Console</h3>
             <div style="font-size: 0.75rem; color: var(--text-dim);">Live error tracking, Python tracebacks, engine telemetry, and 1-click clipboard diagnostic reports</div>
           </div>
         </div>
         <div style="display: flex; align-items: center; gap: 10px;">
-          <button class="btn-primary" onclick="DiagnosticsConsole.copyDiagnosticReport()" style="padding: 6px 14px; font-size: 0.8rem; background: var(--amber-primary); color: #000; font-weight: 700;" title="Copy complete diagnostic report with Python traceback, specs, and server logs">
-            📋 Copy Full Diagnostic Report
-          </button>
+          <button class="btn-primary" onclick="DiagnosticsConsole.copyDiagnosticReport()" style="padding: 6px 14px; font-size: 0.8rem; background: var(--amber-primary); color: #000; font-weight: 700;" title="Copy complete diagnostic report with Python traceback, specs, and server logs">Copy Full Diagnostic Report</button>
           <button type="button" onclick="DiagnosticsConsole.closeModal()" style="background: none; border: none; font-size: 1.4rem; color: var(--text-dim); cursor: pointer;">&times;</button>
         </div>
       </div>
@@ -1228,19 +1213,13 @@ Select a preset or ask me anything to get started!
       <!-- Navigation Tabs inside Console -->
       <div style="display: flex; gap: 8px; border-bottom: 1px solid var(--border-color); margin-bottom: 14px; align-items: center; justify-content: space-between;">
         <div style="display: flex; gap: 4px;">
-          <button class="diag-tab-btn active" data-tab="errors" onclick="DiagnosticsConsole.switchTab('errors')">
-            ⚠️ Recorded Errors
-          </button>
-          <button class="diag-tab-btn" data-tab="logs" onclick="DiagnosticsConsole.switchTab('logs')">
-            📜 Server & Engine Logs
-          </button>
-          <button class="diag-tab-btn" data-tab="system" onclick="DiagnosticsConsole.switchTab('system')">
-            ⚙️ Hardware & Environment Health
-          </button>
+          <button class="diag-tab-btn active" data-tab="errors" onclick="DiagnosticsConsole.switchTab('errors')">Recorded Errors</button>
+          <button class="diag-tab-btn" data-tab="logs" onclick="DiagnosticsConsole.switchTab('logs')">Server & Engine Logs</button>
+          <button class="diag-tab-btn" data-tab="system" onclick="DiagnosticsConsole.switchTab('system')">Hardware & Environment Health</button>
         </div>
         <div style="display: flex; gap: 6px;">
-          <button class="btn-ghost" onclick="DiagnosticsConsole.fetchDiagnostics(true)" style="padding: 4px 8px; font-size: 0.75rem;" title="Refresh data">🔄 Refresh</button>
-          <button class="btn-ghost" onclick="DiagnosticsConsole.clearErrors()" style="padding: 4px 8px; font-size: 0.75rem; color: #f87171;" title="Clear errors">🗑️ Clear</button>
+          <button class="btn-ghost" onclick="DiagnosticsConsole.fetchDiagnostics(true)" style="padding: 4px 8px; font-size: 0.75rem;" title="Refresh data">Refresh</button>
+          <button class="btn-ghost" onclick="DiagnosticsConsole.clearErrors()" style="padding: 4px 8px; font-size: 0.75rem; color: #f87171;" title="Clear errors">Clear</button>
         </div>
       </div>
 

@@ -143,6 +143,8 @@ class UpdateSettingsRequest(BaseModel):
     DOWNLOAD_DIR: Optional[str] = None
     KOHYA_ROOT: Optional[str] = None
     KOHYA_PYTHON: Optional[str] = None
+    MUSUBI_ROOT: Optional[str] = None
+    MUSUBI_PYTHON: Optional[str] = None
     OLLAMA_HOST: Optional[str] = None
 
 class ModelPathRequest(BaseModel):
@@ -165,12 +167,15 @@ def autodetect_paths():
 
 
 @router.get("/runtime")
-def runtime_status():
-    """Trainer backends (built-in / kohya) and accelerator details."""
+def runtime_status(refresh: bool = False):
+    """Trainer backends (built-in / kohya / musubi) and accelerator details; ``refresh=true`` discards earlier check results."""
     from app.services.runtime_service import RuntimeService
     from app.services.training_service import TrainingService
-    RuntimeService._kohya_probe_cache.clear()
-    return {"builtin": TrainingService.builtin_status(), "kohya": RuntimeService.kohya_status(), "accelerator": RuntimeService.accelerator_profile()}
+    from app.services.env_probe import EnvProbe
+    if refresh:
+        EnvProbe.clear()
+    trainers = {"builtin": TrainingService.builtin_status(wait=False), "kohya": RuntimeService.kohya_status(wait=False), "musubi": RuntimeService.musubi_status(wait=False)}
+    return {**trainers, "checking": any(t.get("checking") for t in trainers.values()), "accelerator": RuntimeService.accelerator_profile()}
 
 @router.post("/settings")
 def save_user_settings(req: UpdateSettingsRequest):

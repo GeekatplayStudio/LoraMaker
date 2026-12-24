@@ -28,17 +28,30 @@ const Training = {
     },
 
     async loadCapabilities() {
+        clearTimeout(this.capsTimer);
         try {
             const res = await fetch("/api/training/capabilities");
             this.caps = await res.json();
+            if (this.caps.checking) this.capsTimer = setTimeout(() => this.loadCapabilities(), 4000);
+            const before = this.capabilities.get(this.selectedModel);
             this.capabilities.clear();
             (this.caps.architectures || []).forEach(a => this.capabilities.set(a.id, a));
-            if (!this.selectedModel || !this.capabilities.get(this.selectedModel)) {
-                const first = (this.caps.architectures || []).find(a => a.available) || (this.caps.architectures || [])[0];
+            // refresh while checks finish: keep the user's pick and everything typed into the form
+            if (before && this.userPicked) {
+                this.renderCards();
+                this.updateBackendOptions();
+                this.updateBackendBox();
+                return;
+            }
+            const previous = this.selectedModel;
+            const chosen = this.capabilities.get(this.selectedModel);
+            if (!chosen || !(chosen.available || chosen.checking)) {
+                const first = (this.caps.architectures || []).find(a => a.available || a.checking) || (this.caps.architectures || [])[0];
                 this.selectedModel = first ? first.id : null;
             }
             this.renderCards();
-            this.onArchitectureChanged();
+            if (before && previous === this.selectedModel) { this.updateBackendOptions(); this.updateBackendBox(); }
+            else this.onArchitectureChanged();
         } catch (error) {
             console.warn("Training capability check failed", error);
         }
@@ -56,9 +69,10 @@ const Training = {
         box.innerHTML = archs.map(a => {
             const real = a.backends.filter(b => b.available && b.executes !== false);
             const badge = real.length
-                ? `<span class="model-card-cat" style="color: #34d399;">✅ ${real.map(b => b.id === "builtin" ? "built-in" : b.id).join(" / ")}</span>`
-                : (a.backends.some(b => b.id === "external") ? `<span class="model-card-cat" style="color: #fbbf24;">📤 hand-off only</span>` : `<span class="model-card-cat" style="color: #f87171;">⛔ unavailable</span>`);
-            const models = a.base_models.length ? `${a.base_models.length} base model(s) found` : "no base model found";
+                ? `<span class="model-card-cat" style="color: #34d399;">${real.map(b => b.id === "builtin" ? "built-in" : b.id).join(" / ")}</span>`
+                : (a.backends.some(b => b.id === "external") ? `<span class="model-card-cat" style="color: #fbbf24;">hand-off only</span>` : a.checking ? `<span class="model-card-cat" style="color: #fbbf24;">checking…</span>` : `<span class="model-card-cat" style="color: #f87171;">unavailable</span>`);
+            const skipped = (a.untrainable_models || []).length ? ` · ${a.untrainable_models.length} skipped (${[...new Set(a.untrainable_models.map(m => m.quantization))].join("/")})` : "";
+            const models = (a.base_models.length ? `${a.base_models.length} trainable base model(s)` : "no trainable base model") + skipped;
             return `
                 <div class="model-card ${a.id === this.selectedModel ? "selected" : ""}" data-model-id="${a.id}" style="${a.available ? "" : "opacity: 0.7;"}" title="${(a.missing_requirements || []).join("\n").replace(/"/g, "'")}">
                     <div class="model-card-title"><span>${a.name}</span> ${badge}</div>
@@ -68,6 +82,7 @@ const Training = {
         }).join("") || `<div style="color: var(--text-dim); padding: 10px;">No architectures match this filter.</div>`;
         box.querySelectorAll(".model-card").forEach(card => card.addEventListener("click", () => {
             this.selectedModel = card.getAttribute("data-model-id");
+            this.userPicked = true;
             this.renderCards();
             this.onArchitectureChanged();
         }));
@@ -78,25 +93,36 @@ const Training = {
         if (!a) return;
         const sel = document.getElementById("train-base-ckpt");
         if (sel) {
-            sel.innerHTML = `<option value="">Auto (first matching checkpoint)</option>` + a.base_models.map(m => `<option value="${m.path.replace(/"/g, "&quot;")}">${m.name} (${m.size_gb} GB${m.has_text_encoders ? "" : ", no text encoders"})</option>`).join("");
+            sel.innerHTML = `<option value="">Auto (preferred trainable checkpoint)</option>` + a.base_models.map(m => `<option value="${m.path.replace(/"/g, "&quot;")}">${m.preferred ? "* " : ""}${m.name} (${m.size_gb} GB, ${m.quantization || "?"}${m.variant ? ", " + m.variant : ""})</option>`).join("");
         }
+        this.updateBackendOptions();
         const backendSel = document.getElementById("train-backend");
-        if (backendSel) {
-            backendSel.innerHTML = `<option value="auto">Auto</option>` + a.backends.filter(b => b.executes !== false).map(b => `<option value="${b.id}" ${b.available ? "" : "disabled"}>${b.name}${b.available ? "" : " (unavailable)"}</option>`).join("");
-            backendSel.value = "auto";
-        }
+        if (backendSel) backendSel.value = "auto";
+        const box = document.getElementById("backend-status-box");
+        if (a.musubi && box) box.setAttribute("data-musubi", `musubi-tuner: ${a.musubi.prefix}_train_network.py${a.musubi.task ? " task " + a.musubi.task : ""}${a.musubi.one_frame_images ? " (images train in one-frame mode)" : ""} - runs latent cache, text-encoder cache, then training. Video clips in Training/clips/ are added as a video dataset.`);
+        else if (box) box.removeAttribute("data-musubi");
         const resSel = document.getElementById("train-resolution");
         if (resSel) resSel.value = String(a.resolution === 720 ? 768 : a.resolution);
         this.updateBackendBox();
         this.loadModelProfile(this.selectedModel);
     },
 
+    updateBackendOptions() {
+        const a = this.capabilities.get(this.selectedModel);
+        const backendSel = document.getElementById("train-backend");
+        if (!a || !backendSel) return;
+        const current = backendSel.value || "auto";
+        backendSel.innerHTML = `<option value="auto">Auto</option>` + a.backends.filter(b => b.executes !== false).map(b => `<option value="${b.id}" ${b.available ? "" : "disabled"}>${b.name}${b.available ? "" : ` (${b.checking ? "checking" : "unavailable"})`}</option>`).join("");
+        backendSel.value = a.backends.some(b => b.id === current && b.available) ? current : "auto";
+    },
+
     updateBackendBox() {
         const a = this.capabilities.get(this.selectedModel);
         const box = document.getElementById("backend-status-box");
         if (!a || !box) return;
-        const lines = a.backends.map(b => `<div>${b.available ? "✅" : "⛔"} <strong>${b.name}</strong>: ${b.reason}</div>`);
-        if (this.caps?.kohya && !this.caps.kohya.available && a.backends.some(b => b.id === "kohya")) lines.push(`<div style="color: #fbbf24;">💡 ${this.caps.kohya.hint || "Set up kohya sd-scripts in Settings for this architecture."}</div>`);
+        const lines = a.backends.map(b => `<div>${b.available ? "" : ""} <strong>${b.name}</strong>: ${b.reason}</div>`);
+        if (this.caps?.kohya && !this.caps.kohya.available && a.backends.some(b => b.id === "kohya")) lines.push(`<div style="color: #fbbf24;">${this.caps.kohya.hint || "Set up kohya sd-scripts in Settings for this architecture."}</div>`);
+        if (box.getAttribute("data-musubi")) lines.push(`<div style="color: var(--text-dim); margin-top: 4px;">${box.getAttribute("data-musubi")}</div>`);
         box.innerHTML = lines.join("");
     },
 
@@ -131,7 +157,7 @@ const Training = {
             if (resSel && p.resolution) resSel.value = String(p.resolution);
             const badge = document.getElementById("auto-tune-badge");
             if (badge) {
-                badge.innerHTML = `⚡ <strong>Auto-tuned</strong> for ${p.device_name} (${p.vram_tier}): ${p.resolution}px, batch ${p.batch_size}×${p.gradient_accumulation_steps}, ${p.mixed_precision}, ${p.optimizer_type}, LR ${p.learning_rate}. ${p.notes || ""}`;
+                badge.innerHTML = ` <strong>Auto-tuned</strong> for ${p.device_name} (${p.vram_tier}): ${p.resolution}px, batch ${p.batch_size}×${p.gradient_accumulation_steps}, ${p.mixed_precision}, ${p.optimizer_type}, LR ${p.learning_rate}. ${p.notes || ""}`;
                 badge.style.display = "block";
             }
             this.updateStepsEstimate();
@@ -149,9 +175,9 @@ const Training = {
             const li = (arr, color, icon) => (arr || []).map(x => `<div style="color: ${color}; margin: 2px 0; font-size: 0.8rem;">${icon} ${x}</div>`).join("");
             if (box) box.innerHTML = `
                 <div style="display: flex; justify-content: space-between; margin-bottom: 6px;">
-                    <strong style="color: ${a.is_ready_for_training ? '#34d399' : '#fbbf24'};">${a.is_ready_for_training ? '✅ Dataset ready' : '⏳ Dataset not ready'}</strong>
+                    <strong style="color: ${a.is_ready_for_training ? '#34d399' : '#fbbf24'};">${a.is_ready_for_training ? ' Dataset ready' : ' Dataset not ready'}</strong>
                     <span class="mono" style="font-size: 0.78rem; color: var(--text-dim);">${a.total_frames} images · ${a.captioned_frames} captioned · ${a.aspect_ratio}</span>
-                </div>${li(a.issues, '#f87171', '⛔')}${li(a.warnings, '#fbbf24', '⚠️')}${li(a.recommendations, '#94a3b8', '💡')}`;
+                </div>${li(a.issues, '#f87171', '')}${li(a.warnings, '#fbbf24', '')}${li(a.recommendations, '#94a3b8', '')}`;
             this.updateStepsEstimate();
             this.loadDatasetManifest();
             this.loadLoRAVault();
@@ -207,13 +233,13 @@ const Training = {
                 tbody.innerHTML = data.models.map(m => {
                     const cls = m.verified ? (m.provenance === "verified" ? "badge-optimal" : "eval-badge") : "badge-warning";
                     const action = m.verified
-                        ? `<button class="btn-vault-action" onclick="Evaluation.selectAndGoToBench('${m.filename}')">🧪 Test</button>`
+                        ? `<button class="btn-vault-action" onclick="Evaluation.selectAndGoToBench('${m.filename}')">Test</button><button class="btn-vault-action" title="Open usage instructions and model card" onclick="Evaluation.selectAndGoToBench('${m.filename}', 'card')">Usage</button>`
                         : `<button class="btn-vault-stub" disabled title="${m.status_label}">unusable</button>`;
                     return `
                         <tr>
                             <td class="mono" style="font-weight: 600; color: ${m.verified ? '#34d399' : '#fbbf24'};">${m.filename}</td>
                             <td class="mono">${m.size_mb} MB</td>
-                            <td><span class="eval-badge ${cls}" title="${m.status_label}">${m.provenance === "verified" ? "✓ trained here" : (m.verified ? "valid (external)" : "⚠ unusable")}</span></td>
+                            <td><span class="eval-badge ${cls}" title="${m.status_label}">${m.provenance === "verified" ? "✓ trained here" : (m.verified ? "valid (external)" : " unusable")}</span></td>
                             <td class="mono" style="font-size: 0.78rem;">${m.base_model_hint || "?"}</td>
                             <td style="font-size: 0.76rem; color: #38bdf8;">${m.training_engine || "—"}</td>
                             <td class="mono" style="font-size: 0.78rem;">${m.total_steps ? `${m.total_steps} steps` : "—"}${m.final_loss != null ? ` / ${Number(m.final_loss).toFixed(4)}` : ""}</td>

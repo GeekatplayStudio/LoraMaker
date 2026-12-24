@@ -102,13 +102,15 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException):
         }
     )
 
-# Enable CORS for local desktop usage
+# The API reads, writes and deletes user files and launches trainers, so only the studio's own page may call it from a
+# browser.  (The page itself is same-origin and does not need CORS; this covers localhost <-> 127.0.0.1.)
+LOCAL_ORIGINS = [f"http://{host}:{port}" for host in ("127.0.0.1", "localhost") for port in sorted({settings.PORT, 7860})]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=LOCAL_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PUT", "DELETE"],
+    allow_headers=["Content-Type"],
 )
 
 # Include API Routers

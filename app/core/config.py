@@ -14,7 +14,7 @@ def _env_path(name: str) -> Optional[Path]:
 class AppSettings(BaseModel):
     APP_NAME: str = "Geekatplay LoRA Maker"
     APP_TAGLINE: str = "Video → dataset → captions → real LoRA training → A/B testing, on your own hardware"
-    VERSION: str = "3.0.0"
+    VERSION: str = "3.1.0"
     AUTHOR: str = "Vladimir Chopine"
     STUDIO: str = "Geekatplay Studio"
     REPOSITORY: str = "https://github.com/GeekatplayStudio/LoraMaker.git"

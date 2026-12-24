@@ -70,7 +70,7 @@ Writes `Training/img/<repeats>_<trigger> <class>/` with fitted PNGs and captions
 2. Dataset export (step 5) at the requested resolution/framing.
 3. `Training/training_run_manifest.json` (all parameters) and `Training/real_training_command.json` (the exact subprocess command).
 4. `validate_only` stops here. `real_gpu` launches the trainer subprocess and streams its stdout into the job (`/api/training/status`: phase, step, loss history, ETA, log tail).
-5. On exit code 0 the output file is opened, LoRA tensor pairs are counted and the safetensors metadata architecture must match the requested family. Only then `<name>.metrics.json` is written (`verified: true`, engine, base checkpoint hash, output hash, loss history, parameters).
+5. On exit code 0 the output file is opened, LoRA tensor pairs are counted and the safetensors metadata architecture must match the requested family. Only then `<name>.metrics.json` is written (`verified: true`, engine, base checkpoint hash, output hash, loss history, parameters), followed by the model card files.
 
 Anything else is `failed` with the last error line and the log tail. Stopping kills the subprocess.
 
@@ -78,9 +78,11 @@ Anything else is `failed` with the last error line and the log tail. Stopping ki
 
 - `list_trained_models`: every `.safetensors` in `Training/output/`. A file is *usable* if it contains LoRA pairs; it is *verified* (trained here) if a matching `.metrics.json` with a valid SHA-256 exists. External files are still usable, labelled “metadata-only provenance”.
 - `inspect`: real tensor statistics (rank, alpha, per-module ‖ΔW‖ = ‖B·A·α/r‖, NaN check).
-- `test_render`: diffusers `StableDiffusionPipeline` / `StableDiffusionXLPipeline` on the chosen base checkpoint (single-file or diffusers folder), LoRA loaded with `load_lora_weights` at the requested strength, seed fixed on CPU generator. Renders are saved to `Training/test_renders/`.
+- `prompts`: seven test prompts built from the project's captions by `PromptService` (identity, dataset echo, recombination, new context, new view, medium stress, leak check) with guidance / steps / negative prompt for the LoRA's model family.
+- `test_render`: diffusers `StableDiffusionPipeline` / `StableDiffusionXLPipeline` on the chosen base checkpoint (single-file or diffusers folder), LoRA loaded with `load_lora_weights` and the strength applied once through `set_adapters`, seed fixed on CPU generator. Renders are saved to `Training/test_renders/`.
 - `compare`: same prompt and seed at several strengths (0 = untouched base model). Reports mean absolute pixel difference and histogram distance versus the base render. These numbers say *how much* the LoRA changes the image, not whether it is good; look at the pictures.
 - `deploy_comfyui`: copies the adapter into the ComfyUI `models/loras` folder and writes an API-format workflow (Checkpoint+LoraLoader for SD, UNET/DualCLIP/VAE + LoraLoaderModelOnly for FLUX).
+- `model_card`: `ModelCardService` writes `<name>.README.md`, `<name>.test_diffusers.py`, `<name>.comfyui_test.json` and `<name>.prompts.json` next to the adapter (automatically after a verified run, on demand for external files).
 
 ## Files written per project
 
@@ -96,6 +98,7 @@ Training/training_run_manifest.json
 Training/real_training_command.json
 Training/EXTERNAL_TRAINER_HANDOFF.md   (only for architectures without a local trainer)
 Training/output/<name>.safetensors + <name>.metrics.json (+ epoch checkpoints)
+Training/output/<name>.README.md · <name>.test_diffusers.py · <name>.comfyui_test.json · <name>.prompts.json
 Training/test_renders/*.png
 Training/comfyui_test_<name>.json
 ```

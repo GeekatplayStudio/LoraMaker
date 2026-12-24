@@ -81,11 +81,46 @@ def get_training_analytics(project_dir: str = Query(...), model_filename: Option
 
 
 @router.get("/prompts")
-def get_prompts(project_dir: str = Query(...), use_llm: bool = Query(False)):
+def get_prompts(project_dir: str = Query(...), use_llm: bool = Query(False), model_filename: Optional[str] = Query(None), family: Optional[str] = Query(None)):
+    """Test prompts derived from the project's captions, with inference defaults for the LoRA's model family."""
     try:
-        return EvaluationService.generate_suggested_prompts(project_dir, use_llm=use_llm)
+        return EvaluationService.generate_suggested_prompts(project_dir, use_llm=use_llm, model_filename=model_filename, family=family)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
+
+
+class ModelCardRequest(BaseModel):
+    project_dir: str
+    model_filename: str
+    regenerate: bool = True
+
+
+@router.get("/model_card")
+def get_model_card(project_dir: str = Query(...), model_filename: str = Query(...)):
+    """README (markdown), usage snippets (ComfyUI / A1111 / diffusers) and test-script path for a LoRA. Written on first request."""
+    try:
+        res = EvaluationService.get_model_card(project_dir, model_filename, regenerate=False)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+    if not res.get("success"):
+        raise HTTPException(status_code=400, detail=res.get("error", "Model card unavailable"))
+    return res
+
+
+@router.post("/model_card")
+def regenerate_model_card(req: ModelCardRequest):
+    """(Re)write the README, prompts, ComfyUI workflow and diffusers test script next to the adapter."""
+    try:
+        res = EvaluationService.get_model_card(req.project_dir, req.model_filename, regenerate=req.regenerate)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+    if not res.get("success"):
+        raise HTTPException(status_code=400, detail=res.get("error", "Model card unavailable"))
+    return res
 
 
 @router.post("/test_render")

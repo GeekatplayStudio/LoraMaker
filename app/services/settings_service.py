@@ -45,7 +45,7 @@ class SettingsService:
     def _read_file(cls) -> Dict[str, Any]:
         if cls.SETTINGS_FILE.exists():
             try:
-                return json.loads(cls.SETTINGS_FILE.read_text(encoding="utf-8"))
+                return json.loads(cls.SETTINGS_FILE.read_text(encoding="utf-8-sig"))  # tolerate a BOM written by PowerShell
             except Exception as exc:
                 logger.warning("Failed to read %s: %s", cls.SETTINGS_FILE, exc)
         return {}
@@ -68,7 +68,14 @@ class SettingsService:
     @classmethod
     def autodetect(cls) -> Dict[str, Any]:
         """Best-effort discovery of a ComfyUI models folder and a kohya sd-scripts checkout."""
-        found: Dict[str, Any] = {"comfyui_root": None, "models_dir": None, "kohya_root": None, "kohya_python": None}
+        found: Dict[str, Any] = {"comfyui_root": None, "models_dir": None, "kohya_root": None, "kohya_python": None, "musubi_root": None, "musubi_python": None}
+        from app.services.musubi_service import MusubiService
+
+        for mroot in (settings.BASE_DIR / "external" / "musubi-tuner", settings.BASE_DIR.parent / "musubi-tuner", Path.home() / "musubi-tuner"):
+            if (mroot / "src" / "musubi_tuner").is_dir():
+                found["musubi_root"] = str(mroot.resolve())
+                found["musubi_python"] = MusubiService.find_python(mroot)
+                break
         comfy_names = ("ComfyUI", "ComfyUI_windows_portable/ComfyUI", "comfyui", "StabilityMatrix/Packages/ComfyUI")
         kohya_names = ("kohya_ss/sd-scripts", "sd-scripts", "kohya_ss", "fluxgym/sd-scripts", "lora-training/fluxgym/sd-scripts", "ComfyUI/lora-training/fluxgym/sd-scripts")
         for root in cls._candidate_roots():
@@ -121,6 +128,8 @@ class SettingsService:
         download_dir_raw = data.get("DOWNLOAD_DIR") or models_dir_raw
         kohya_root_raw = data.get("KOHYA_ROOT") or (str(settings.KOHYA_ROOT) if settings.KOHYA_ROOT else "")
         kohya_python_raw = data.get("KOHYA_PYTHON") or (str(settings.KOHYA_PYTHON) if settings.KOHYA_PYTHON else "")
+        musubi_root_raw = data.get("MUSUBI_ROOT") or ""
+        musubi_python_raw = data.get("MUSUBI_PYTHON") or ""
         ollama_host = data.get("OLLAMA_HOST") or settings.OLLAMA_HOST
 
         comfy_root = cls._norm(comfy_root_raw)
@@ -128,6 +137,8 @@ class SettingsService:
         download_dir = cls._norm(download_dir_raw)
         kohya_root = cls._norm(kohya_root_raw)
         kohya_python = cls._norm(kohya_python_raw)
+        musubi_root = cls._norm(musubi_root_raw)
+        musubi_python = cls._norm(musubi_python_raw)
 
         extra_paths: List[str] = []
         for ep in data.get("EXTRA_MODEL_PATHS", []) or []:
@@ -148,6 +159,8 @@ class SettingsService:
             "DOWNLOAD_DIR": download_dir,
             "KOHYA_ROOT": kohya_root,
             "KOHYA_PYTHON": kohya_python,
+            "MUSUBI_ROOT": musubi_root,
+            "MUSUBI_PYTHON": musubi_python,
             "OLLAMA_HOST": ollama_host,
             "PROJECTS_DIR": str(settings.DEFAULT_PROJECTS_DIR),
             "paths_status": {
@@ -156,6 +169,8 @@ class SettingsService:
                 "download_dir_exists": Path(download_dir).is_dir(),
                 "kohya_root_exists": bool(kohya_root) and (Path(kohya_root) / "library").is_dir(),
                 "kohya_python_exists": bool(kohya_python) and Path(kohya_python).is_file(),
+                "musubi_root_exists": bool(musubi_root) and (Path(musubi_root) / "src" / "musubi_tuner").is_dir(),
+                "musubi_python_exists": bool(musubi_python) and Path(musubi_python).is_file(),
             },
             "drives": cls._get_drives_space(probe),
             "is_customized": cls.SETTINGS_FILE.exists(),
@@ -233,6 +248,8 @@ class SettingsService:
             "DOWNLOAD_DIR": pick("DOWNLOAD_DIR") or pick("MODELS_DIR") or str(settings.BASE_DIR / "models"),
             "KOHYA_ROOT": pick("KOHYA_ROOT"),
             "KOHYA_PYTHON": pick("KOHYA_PYTHON"),
+            "MUSUBI_ROOT": pick("MUSUBI_ROOT"),
+            "MUSUBI_PYTHON": pick("MUSUBI_PYTHON"),
             "OLLAMA_HOST": str(new_settings.get("OLLAMA_HOST") or current["OLLAMA_HOST"]).strip(),
         }
 
@@ -271,6 +288,7 @@ class SettingsService:
     def apply_env_from_settings(cls) -> None:
         """Called at startup so HF/torch caches follow the configured download dir."""
         current = cls.get_user_settings()
+        settings.OLLAMA_HOST = current["OLLAMA_HOST"]  # otherwise a custom server address is forgotten on restart
         dl = Path(current["DOWNLOAD_DIR"])
         if dl.is_dir():
             os.environ.setdefault("HF_HOME", str(dl / "huggingface"))

@@ -10,6 +10,7 @@ dataset export plus a hand-off manifest, clearly marked as *not executed*.
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import logging
 import os
@@ -23,7 +24,9 @@ from typing import Any, Dict, List, Optional
 
 from app.core.architectures import ARCHITECTURES, get_architecture
 from app.services.dataset_service import DatasetService, IMAGE_EXTS
+from app.services.env_probe import EnvProbe
 from app.services.model_registry import ModelRegistry
+from app.services.musubi_service import MusubiService
 from app.services.runtime_service import RuntimeService
 
 logger = logging.getLogger(__name__)
@@ -32,11 +35,18 @@ BUILTIN_FAMILIES = {"sd15", "sd2", "sdxl"}
 WORKER_PATH = Path(__file__).resolve().parent / "lora_trainer_worker.py"
 ENGINE_BUILTIN = "Built-in Diffusers/PEFT"
 ENGINE_KOHYA = "Kohya sd-scripts"
+ENGINE_MUSUBI = "musubi-tuner"
+EXECUTING_BACKENDS = ("builtin", "kohya", "musubi")
+# metadata fragments accepted per family when verifying a trainer's output
+FAMILY_ARCH_EXPECT = {"sdxl": ("xl",), "sd15": ("stable-diffusion-v1", "sd_v1"), "sd2": ("v2", "sd_v2"), "flux": ("flux",), "sd3": ("sd3", "v3"),
+                      "zimage": ("z-image",), "qwen_image": ("qwen-image",), "wan": ("wan",), "minimax_h3": ("minimax",), "hunyuan_video": ("hunyuan",)}
 
 
 class TrainingService:
     _active_jobs: Dict[str, Dict[str, Any]] = {}
     _active_procs: Dict[str, Any] = {}
+    _start_lock = threading.Lock()
+    _preparing: set = set()
 
     # ------------------------------------------------------------------ utils
     @staticmethod
@@ -54,15 +64,15 @@ class TrainingService:
         return digest.hexdigest()
 
     @classmethod
-    def builtin_status(cls) -> Dict[str, Any]:
-        missing = []
-        for mod in ("torch", "diffusers", "peft", "safetensors", "accelerate"):
-            try:
-                __import__(mod)
-            except Exception:
-                missing.append(mod)
+    def builtin_status(cls, wait: bool = True) -> Dict[str, Any]:
+        mods = ("torch", "diffusers", "peft", "safetensors", "accelerate")
+        missing = [m for m in mods if importlib.util.find_spec(m) is None]
         if missing:
             return {"available": False, "reason": f"Python packages missing in this environment: {', '.join(missing)} (pip install -r requirements.txt)"}
+        probe = EnvProbe.check("built-in trainer", sys.executable, f"import {', '.join(mods)}; from diffusers import UNet2DConditionModel; from peft import LoraConfig; print('OK', torch.__version__)", wait=wait)
+        if not probe["ok"]:
+            pending = bool(probe.get("checking") or probe.get("timed_out"))
+            return {"available": False, "checking": pending, "reason": probe["reason"] if pending else f"The built-in trainer's packages do not import: {probe['reason']}"}
         if not WORKER_PATH.is_file():
             return {"available": False, "reason": f"Worker script not found: {WORKER_PATH}"}
         from app.services.hardware_service import HardwareService
@@ -73,17 +83,22 @@ class TrainingService:
 
     # ------------------------------------------------------------------ capabilities
     @classmethod
-    def get_training_capabilities(cls, include_models: bool = True) -> Dict[str, Any]:
+    def get_training_capabilities(cls, include_models: bool = True, wait: bool = True) -> Dict[str, Any]:
+        """What can be trained here.  ``wait=False`` never blocks on environment checks: unfinished ones are flagged ``checking``."""
         from app.services.hardware_service import HardwareService
 
         hw = HardwareService.get_hardware_profile()
-        builtin = cls.builtin_status()
-        kohya = RuntimeService.kohya_status()
+        builtin = cls.builtin_status(wait=wait)
+        kohya = RuntimeService.kohya_status(wait=wait)
+        musubi = RuntimeService.musubi_status(wait=wait)
+        checking = {name for name, st in (("builtin", builtin), ("kohya", kohya), ("musubi", musubi)) if st.get("checking")}
         archs, unavailable = [], []
 
         for spec in ARCHITECTURES:
             backends = []
-            base_models = ModelRegistry.find_checkpoints(families=spec["checkpoint_families"]) if include_models else []
+            all_models = ModelRegistry.candidates_for_architecture(spec["id"]) if include_models else []
+            base_models = [m for m in all_models if m.get("trainable", True)]
+            untrainable = [m for m in all_models if not m.get("trainable", True)]
             components: Dict[str, Any] = {}
             missing_components = []
             for cname, cspec in spec.get("components", {}).items():
@@ -92,6 +107,8 @@ class TrainingService:
                 if not found:
                     missing_components.append(cname)
             has_base = bool(base_models)
+            base_reason = (f"No trainable {spec['name']} weights found in your model folders"
+                           + (f" ({len(untrainable)} file(s) skipped: {', '.join(sorted({m.get('quantization', '?') for m in untrainable}))} quantisation is rejected by the trainer; use bf16/fp16)." if untrainable else " (Settings → model folders)."))
 
             if "builtin" in spec["backends"]:
                 ok = builtin["available"] and has_base
@@ -107,16 +124,33 @@ class TrainingService:
                 elif not script_ok:
                     reason = f"{spec['kohya_script']} not found in {kohya['root']} (update sd-scripts / use the sd3 branch)."
                 elif not has_base:
-                    reason = f"No {spec['name']} base weights found in your model folders."
+                    reason = base_reason
                 elif missing_components:
                     reason = f"Missing companion models: {', '.join(missing_components)} (put them in clip/, text_encoders/ or vae/)."
                 else:
                     reason = f"kohya ready ({Path(kohya['python']).name})"
                 backends.append({"id": "kohya", "name": ENGINE_KOHYA, "available": ok, "reason": reason})
+            if "musubi" in spec["backends"]:
+                prefix = spec["musubi"]["prefix"]
+                script_ok = bool(musubi.get("available")) and (Path(musubi["root"]) / "src" / "musubi_tuner" / f"{prefix}_train_network.py").is_file()
+                ok = script_ok and has_base and not missing_components
+                if not musubi.get("available"):
+                    reason = musubi.get("reason", "musubi-tuner not available")
+                elif not script_ok:
+                    reason = f"{prefix}_train_network.py not found in {musubi['root']} (git pull musubi-tuner)."
+                elif not has_base:
+                    reason = base_reason
+                elif missing_components:
+                    reason = f"Missing companion models: {', '.join(missing_components)} (expected in text_encoders/, clip/ or vae/; fp8_scaled / nvfp4 files are skipped)."
+                else:
+                    reason = f"musubi-tuner ready ({Path(musubi['python']).name})"
+                backends.append({"id": "musubi", "name": ENGINE_MUSUBI, "available": ok, "reason": reason})
             if "external" in spec["backends"]:
                 backends.append({"id": "external", "name": "External trainer hand-off", "available": True, "executes": False,
                                  "reason": "No verified in-app trainer. The studio exports the dataset and writes a hand-off manifest for: " + ", ".join(spec.get("external_trainers", []))})
 
+            for b in backends:
+                b["checking"] = b["id"] in checking
             real = [b for b in backends if b["available"] and b.get("executes", True)]
             entry = {
                 "id": spec["id"], "name": spec["name"], "family": spec["family"], "category": spec["category"], "is_turbo": spec["is_turbo"],
@@ -124,9 +158,13 @@ class TrainingService:
                 "defaults": {"rank": spec["default_rank"], "alpha": spec["default_alpha"], "learning_rate": spec["default_lr"], "epochs": spec["default_epochs"]},
                 "backends": backends,
                 "available": bool(real),
+                "checking": not real and any(b["checking"] for b in backends),
                 "recommended_backend": real[0]["id"] if real else ("external" if any(b["id"] == "external" for b in backends) else None),
-                "base_models": [{"name": m["name"], "path": m["path"], "size_gb": m["size_gb"], "kind": m["kind"], "has_text_encoders": m.get("has_text_encoders", False)} for m in base_models],
+                "base_models": [{"name": m["name"], "path": m["path"], "size_gb": m["size_gb"], "kind": m["kind"], "has_text_encoders": m.get("has_text_encoders", False),
+                                 "quantization": m.get("quantization"), "variant": m.get("variant", ""), "preferred": m.get("preferred", False)} for m in base_models],
+                "untrainable_models": [{"name": m["name"], "quantization": m.get("quantization")} for m in untrainable],
                 "components": components,
+                "musubi": MusubiService.describe(spec) if "musubi" in spec["backends"] else None,
                 "missing_requirements": [b["reason"] for b in backends if not b["available"]],
                 "hardware_ok": hw["total_vram_gb"] >= spec["min_vram_gb"] or not hw["cuda_available"],
             }
@@ -136,6 +174,7 @@ class TrainingService:
 
         return {
             "success": True,
+            "checking": bool(checking),
             "cuda_available": hw["cuda_available"],
             "backend": hw["backend"],
             "device": hw["device_name"],
@@ -143,6 +182,7 @@ class TrainingService:
             "tier_name": hw["tier_name"],
             "builtin": builtin,
             "kohya": kohya,
+            "musubi": musubi,
             "architectures": archs,
             "unavailable_architectures": unavailable,
         }
@@ -156,6 +196,11 @@ class TrainingService:
             raise ValueError(f"Base checkpoint '{base_checkpoint}' was not found.")
         if base and base.get("family") not in (None, "unknown") and base["family"] not in spec["checkpoint_families"]:
             raise ValueError(f"'{base['name']}' is a {base.get('family_label', base['family'])} checkpoint and cannot train a {spec['name']} LoRA.")
+        if base and base.get("trainable") is False:
+            raise ValueError(f"'{base['name']}' is stored as {base.get('quantization')} which {spec['name']}'s trainer rejects; use a bf16/fp16 file "
+                             f"(e.g. {', '.join(spec.get('checkpoint_prefer', [])[:2]) or 'the original weights'}).")
+        if base and spec.get("checkpoint_size") and base.get("size") and base["size"] != spec["checkpoint_size"]:
+            raise ValueError(f"'{base['name']}' is a {base['size']} model; {spec['name']} needs the {spec['checkpoint_size']} weights.")
 
         wanted = [backend] if backend != "auto" else spec["backends"]
         errors = []
@@ -197,6 +242,31 @@ class TrainingService:
                     errors.append(f"kohya: missing companion models {', '.join(missing)}")
                     continue
                 return {"backend": "kohya", "engine": ENGINE_KOHYA, "spec": spec, "checkpoint": Path(base["path"]), "checkpoint_info": base,
+                        "python": st["python"], "script": script, "cwd": st["root"], "components": comps}
+            if b == "musubi":
+                st = RuntimeService.musubi_status()
+                if not st.get("available"):
+                    errors.append(f"musubi: {st.get('reason')}")
+                    continue
+                script = Path(st["root"]) / "src" / "musubi_tuner" / f"{spec['musubi']['prefix']}_train_network.py"
+                if not script.is_file():
+                    errors.append(f"musubi: {script.name} missing in {st['root']}")
+                    continue
+                if not base:
+                    errors.append(f"musubi: no trainable {spec['name']} weights found in configured model folders (bf16/fp16 required)")
+                    continue
+                comps = {}
+                missing = []
+                for cname, cspec in spec.get("components", {}).items():
+                    found = ModelRegistry.find_component(cspec)
+                    if found:
+                        comps[cname] = found
+                    else:
+                        missing.append(cname)
+                if missing:
+                    errors.append(f"musubi: missing companion models {', '.join(missing)}")
+                    continue
+                return {"backend": "musubi", "engine": ENGINE_MUSUBI, "spec": spec, "checkpoint": Path(base["path"]), "checkpoint_info": base,
                         "python": st["python"], "script": script, "cwd": st["root"], "components": comps}
             if b == "external":
                 return {"backend": "external", "engine": "external", "spec": spec, "checkpoint": Path(base["path"]) if base else None, "checkpoint_info": base, "components": {}}
@@ -304,7 +374,7 @@ class TrainingService:
             "backend": backend["backend"] if backend else None,
             "engine": backend["engine"] if backend else None,
             "base_checkpoint": str(backend["checkpoint"]) if backend and backend.get("checkpoint") else None,
-            "trainer_supported": bool(backend and backend["backend"] in ("builtin", "kohya")),
+            "trainer_supported": bool(backend and backend["backend"] in EXECUTING_BACKENDS),
             "dataset_dir": str((p / "Training" / "img").resolve()),
             "output_dir": str(output.resolve()),
             "output_name": cfg.get("output_name") or f"{DatasetService.clean_token(meta.get('character_name', 'subject'))}_{base_model}_lora",
@@ -369,14 +439,42 @@ class TrainingService:
         spec = get_architecture(base_model)
         arch = (metadata.get("modelspec.architecture", "") + " " + metadata.get("ss_base_model_version", "")).lower()
         fam = spec["family"]
-        expect = {"sdxl": ("xl",), "sd15": ("stable-diffusion-v1", "sd_v1"), "sd2": ("v2", "sd_v2"), "flux": ("flux",), "sd3": ("sd3", "v3")}.get(fam, ())
+        expect = FAMILY_ARCH_EXPECT.get(fam, ())
         if expect and arch and not any(e in arch for e in expect):
             raise RuntimeError(f"Output metadata '{arch.strip()}' does not match {spec['name']}.")
         return {"tensor_count": len(keys), "adapter_pairs": pairs, "architecture": metadata.get("modelspec.architecture", ""), "metadata_keys": len(metadata)}
 
     # ------------------------------------------------------------------ start
+    @staticmethod
+    def _drop_unsupported_options(backend: str, spec: Dict[str, Any], cfg: Dict[str, Any]) -> List[str]:
+        """Switch off options the chosen trainer cannot apply and return their names, so the log and manifest state what really ran."""
+        off: Dict[str, Any] = {}
+        if backend == "kohya" and spec["family"] in ("flux", "sd3"):
+            # these runs cache text-encoder outputs; sd-scripts aborts when captions are also varied per step
+            off = {"shuffle_tags": False, "caption_dropout": 0.0}
+        elif backend == "musubi":
+            # musubi-tuner trains the transformer only, from pre-cached latents and captions
+            off = {"shuffle_tags": False, "caption_dropout": 0.0, "flip_aug": False, "noise_offset": 0.0, "min_snr_gamma": 0.0, "train_text_encoder": False}
+        dropped = [name for name, neutral in off.items() if cfg.get(name) and cfg[name] != neutral]
+        cfg.update({name: off[name] for name in dropped})
+        return dropped
+
     @classmethod
-    def start_training_pipeline(cls, project_dir: str, base_model: str = "sdxl-1.0", lora_rank: int = 16, lora_alpha: int = 16, epochs: int = 10, repeats: int = 10,
+    def start_training_pipeline(cls, project_dir: str, *args: Any, **kwargs: Any) -> Dict[str, Any]:
+        """Validate, export the dataset and launch the trainer.  One start per project at a time (see ``_start`` for the options)."""
+        key = str(Path(project_dir).resolve())
+        with cls._start_lock:
+            if key in cls._preparing or (cls._active_jobs.get(key) or {}).get("status") == "running":
+                raise ValueError("A training run is already in progress for this project. Stop it first.")
+            cls._preparing.add(key)
+        try:
+            return cls._start(project_dir, *args, **kwargs)
+        finally:
+            with cls._start_lock:
+                cls._preparing.discard(key)
+
+    @classmethod
+    def _start(cls, project_dir: str, base_model: str = "sdxl-1.0", lora_rank: int = 16, lora_alpha: int = 16, epochs: int = 10, repeats: int = 10,
                                 batch_size: int = 1, learning_rate: float = 1e-4, execution_mode: str = "real_gpu", framing_mode: str = "bucket",
                                 backend: str = "auto", base_checkpoint: Optional[str] = None, resolution: Optional[int] = None, mixed_precision: str = "auto",
                                 optimizer: str = "auto", train_text_encoder: bool = False, gradient_checkpointing: bool = True, gradient_accumulation: int = 1,
@@ -384,16 +482,13 @@ class TrainingService:
                                 max_train_steps: int = 0, save_every_n_epochs: int = 0, network_targets: str = "attn+ff", seed: int = 42, lr_scheduler: str = "cosine",
                                 lr_warmup_steps: int = 0, output_name: Optional[str] = None, vae_path: Optional[str] = None, class_token: str = "") -> Dict[str, Any]:
         if execution_mode not in {"real_gpu", "validate_only", "dry_run"}:
-            raise ValueError("execution_mode must be 'real_gpu' or 'validate_only'")
+            raise ValueError("execution_mode must be 'real_gpu', 'validate_only' or 'dry_run' (alias of validate_only)")
         if min(lora_rank, lora_alpha, epochs, repeats, batch_size) < 1 or learning_rate <= 0:
             raise ValueError("training parameters must be positive")
         p = Path(project_dir).resolve()
         if not p.exists():
             raise ValueError(f"Project directory '{project_dir}' does not exist. Select an existing project or create a new one.")
         key = str(p)
-        active = cls._active_jobs.get(key)
-        if active and active.get("status") == "running" and key in cls._active_procs:
-            raise ValueError("A training run is already in progress for this project. Stop it first.")
 
         spec = get_architecture(base_model)
         meta = DatasetService.load_project_meta(str(p)) or {}
@@ -440,6 +535,7 @@ class TrainingService:
             "lr_scheduler": lr_scheduler, "lr_warmup_steps": max(0, lr_warmup_steps), "vae_path": vae_path or "", "trigger_token": meta.get("trigger_token", ""),
             "project_name": meta.get("project_name", p.name), "dataset_images": exported["exported_frames"], "estimated_steps": exported["total_steps_estimate"] * epochs // max(1, batch_size * max(1, gradient_accumulation)),
         }
+        dropped = cls._drop_unsupported_options(resolved["backend"], spec, cfg)
         manifest = cls.write_run_manifest(str(p), base_model, cfg, resolved)
 
         if resolved["backend"] == "external":
@@ -452,9 +548,21 @@ class TrainingService:
                     "dataset": exported, "handoff_file": handoff, "run_manifest": manifest,
                     "message": f"No verified local trainer for {spec['name']}. Dataset is ready; see the hand-off file for external trainer instructions."}
 
-        command = cls._command(resolved, p / "Training" / "img", output_dir, name, cfg)
+        if resolved["backend"] == "musubi":
+            from app.services.hardware_service import HardwareService
+
+            concept_dir = Path(exported["destination_dir"])
+            dataset_toml = MusubiService.write_dataset_toml(str(p), spec, concept_dir, repeats, resolution, clips_dir=p / "Training" / "clips")
+            steps = MusubiService.build_steps(resolved["cwd"], resolved["python"], spec, resolved["checkpoint"], resolved["components"], dataset_toml, output_dir, name, cfg,
+                                              HardwareService.get_hardware_profile())
+            cfg["musubi_dataset_toml"] = str(dataset_toml["toml"])
+            cfg["musubi_video_clips"] = dataset_toml["videos"]
+            command = steps[-1]["command"]
+        else:
+            command = cls._command(resolved, p / "Training" / "img", output_dir, name, cfg)
+            steps = [{"name": "training", "command": command, "cwd": resolved["cwd"]}]
         command_file = p / "Training" / "real_training_command.json"
-        command_file.write_text(json.dumps({"command": command, "cwd": resolved["cwd"], "backend": resolved["backend"], "generated_at": time.time()}, indent=2), encoding="utf-8")
+        command_file.write_text(json.dumps({"command": command, "steps": steps, "cwd": resolved["cwd"], "backend": resolved["backend"], "generated_at": time.time()}, indent=2, default=str), encoding="utf-8")
 
         job = cls._active_jobs[key] = {
             "status": "running", "execution_mode": "validate_only" if execution_mode != "real_gpu" else "real_gpu",
@@ -464,89 +572,109 @@ class TrainingService:
             "current_loss": None, "loss_history": [], "started_at": time.time(), "elapsed_seconds": 0.0, "phase": "starting",
             "log": [f"Preflight passed: {resolved['engine']} | base {Path(str(resolved['checkpoint'])).name} | {exported['exported_frames']} images × {repeats} repeats | buckets {exported['buckets']}"],
         }
+        if dropped:
+            job["log"].append(f"Switched off for this run, {resolved['engine']} cannot apply them to {spec['name']}: {', '.join(dropped)}.")
         if execution_mode != "real_gpu":
             job.update({"status": "validated", "progress_percent": 100.0, "phase": "validated"})
             job["log"].append("Validation complete; no model weights were created.")
             return {"status": "validated", "execution_mode": "validate_only", "project_dir": key, "base_model": base_model, "backend": resolved["backend"],
                     "engine": resolved["engine"], "run_manifest": manifest, "training_command": str(command_file), "target_output": str(target), "dataset": exported}
 
-        threading.Thread(target=cls._run_worker, args=(key, p, job, command, resolved, target, command_file, cfg, base_model), daemon=True, name=f"train-{p.name}").start()
+        job["steps"] = [s["name"] for s in steps]
+        threading.Thread(target=cls._run_worker, args=(key, p, job, steps, resolved, target, command_file, cfg, base_model), daemon=True, name=f"train-{p.name}").start()
         return {"status": "started", "execution_mode": "real_gpu", "project_dir": key, "base_model": base_model, "backend": resolved["backend"], "engine": resolved["engine"],
                 "run_manifest": manifest, "training_command": str(command_file), "target_output": str(target), "dataset": exported}
 
     # ------------------------------------------------------------------ worker thread
+    @staticmethod
+    def _stream(pipe):
+        """Yield stdout lines split on both \\n and \\r so tqdm progress bars arrive as lines."""
+        buf = ""
+        while True:
+            chunk = pipe.read(256)
+            if not chunk:
+                if buf.strip():
+                    yield buf.strip()
+                break
+            buf += chunk
+            while "\r" in buf or "\n" in buf:
+                ir, inl = buf.find("\r"), buf.find("\n")
+                idx = ir if (ir != -1 and (inl == -1 or ir < inl)) else inl
+                line, buf = buf[:idx].strip(), buf[idx + 1:]
+                if line:
+                    yield line
+
     @classmethod
-    def _run_worker(cls, key: str, p: Path, job: Dict[str, Any], command: List[str], resolved: Dict[str, Any], target: Path, command_file: Path, cfg: Dict[str, Any], base_model: str) -> None:
+    def _run_worker(cls, key: str, p: Path, job: Dict[str, Any], steps: List[Dict[str, Any]], resolved: Dict[str, Any], target: Path, command_file: Path, cfg: Dict[str, Any], base_model: str) -> None:
+        """Run every step (cache latents / cache text encoder / train, or just train) as a subprocess and stream its output into the job."""
         started = time.time()
         all_lines: List[str] = []
         result_summary: Optional[Dict[str, Any]] = None
         try:
             env = os.environ.copy()
-            env.update({"PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1", "TF_ENABLE_ONEDNN_OPTS": "0", "PYTHONUNBUFFERED": "1"})
+            env.update({"PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1", "TF_ENABLE_ONEDNN_OPTS": "0", "PYTHONUNBUFFERED": "1", "TQDM_MININTERVAL": "1"})
             if resolved["backend"] == "builtin":
                 env["PYTHONPATH"] = str(Path(__file__).resolve().parent.parent.parent) + os.pathsep + env.get("PYTHONPATH", "")
-            proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", cwd=resolved["cwd"], env=env)
-            cls._active_procs[key] = proc
-            job["pid"] = proc.pid
-            job["phase"] = "loading"
             step_re = re.compile(r"(\d+)/(\d+).*?(?:avr_loss|loss)[=:\s]+([0-9.]+)", re.I)
             plan_re = re.compile(r"PLAN total_steps=(\d+)")
             cache_re = re.compile(r"CACHE (\d+)/(\d+)")
+            train_started = started
 
-            def stream(pipe):
-                buf = ""
-                while True:
-                    chunk = pipe.read(256)
-                    if not chunk:
-                        if buf.strip():
-                            yield buf.strip()
-                        break
-                    buf += chunk
-                    while "\r" in buf or "\n" in buf:
-                        ir, inl = buf.find("\r"), buf.find("\n")
-                        idx = ir if (ir != -1 and (inl == -1 or ir < inl)) else inl
-                        line, buf = buf[:idx].strip(), buf[idx + 1:]
-                        if line:
-                            yield line
-
-            for line in stream(proc.stdout):
-                all_lines.append(line)
-                job["elapsed_seconds"] = round(time.time() - started, 1)
-                if line.startswith("TRAINER_RESULT "):
-                    try:
-                        result_summary = json.loads(line[len("TRAINER_RESULT "):])
-                    except Exception:
-                        pass
-                    continue
-                m_plan = plan_re.search(line)
-                if m_plan:
-                    job["total_steps"] = int(m_plan.group(1))
-                    job["phase"] = "training"
-                m_cache = cache_re.search(line)
-                if m_cache:
-                    job["phase"] = "caching latents"
-                m = step_re.search(line)
-                if m and "CACHE" not in line:
-                    step, total, loss = int(m.group(1)), int(m.group(2)), float(m.group(3))
-                    if total > 0:
-                        job.update({"current_step": step, "total_steps": total, "current_loss": loss, "progress_percent": round(100 * step / max(total, 1), 1), "phase": "training"})
-                        job["loss_history"].append({"step": step, "loss": loss})
-                        if len(job["loss_history"]) > 5000:
-                            job["loss_history"] = job["loss_history"][::2]
-                        if step > 0:
-                            rate = (time.time() - started) / step
-                            job["eta_seconds"] = round(max(0, (total - step) * rate), 0)
-                if len(line) < 600:
-                    job["log"].append(line)
-                    if len(job["log"]) > 400:
-                        job["log"] = job["log"][-400:]
-            proc.wait()
-            if proc.returncode != 0:
-                err_lines = [l for l in all_lines if any(k in l.lower() for k in ("error", "exception", "failed", "out of memory", "traceback"))]
-                detail = err_lines[-1] if err_lines else (all_lines[-1] if all_lines else f"Exited with code {proc.returncode}")
-                raise RuntimeError(f"Trainer exited with code {proc.returncode}: {detail}")
+            for idx, step in enumerate(steps):
+                if job.get("status") == "stopped":
+                    return
+                job["phase"] = step["name"] if step["name"] != "training" else "loading"
+                job["step_index"] = idx
+                job["log"].append(f"--- step {idx + 1}/{len(steps)}: {step['name']} ---")
+                proc = subprocess.Popen(step["command"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", cwd=step.get("cwd") or resolved["cwd"], env=env)
+                cls._active_procs[key] = proc
+                job["pid"] = proc.pid
+                if job.get("status") == "stopped":  # Stop was pressed while this step was being launched
+                    cls._kill_process_tree(proc)
+                    return
+                is_train = step["name"] == "training"
+                if is_train:
+                    train_started = time.time()
+                for line in cls._stream(proc.stdout):
+                    all_lines.append(line)
+                    job["elapsed_seconds"] = round(time.time() - started, 1)
+                    if line.startswith("TRAINER_RESULT "):
+                        try:
+                            result_summary = json.loads(line[len("TRAINER_RESULT "):])
+                        except Exception:
+                            pass
+                        continue
+                    if is_train:
+                        m_plan = plan_re.search(line)
+                        if m_plan:
+                            job["total_steps"] = int(m_plan.group(1))
+                            job["phase"] = "training"
+                        if cache_re.search(line):
+                            job["phase"] = "caching latents"
+                        m = step_re.search(line)
+                        if m and "CACHE" not in line:
+                            st_, total, loss = int(m.group(1)), int(m.group(2)), float(m.group(3))
+                            if total > 0:
+                                job.update({"current_step": st_, "total_steps": total, "current_loss": loss, "progress_percent": round(100 * st_ / max(total, 1), 1), "phase": "training"})
+                                job["loss_history"].append({"step": st_, "loss": loss})
+                                if len(job["loss_history"]) > 5000:
+                                    job["loss_history"] = job["loss_history"][::2]
+                                if st_ > 0:
+                                    job["eta_seconds"] = round(max(0, (total - st_) * (time.time() - train_started) / st_), 0)
+                    if len(line) < 600:
+                        job["log"].append(line)
+                        if len(job["log"]) > 400:
+                            job["log"] = job["log"][-400:]
+                proc.wait()
+                if proc.returncode != 0:
+                    if job.get("status") == "stopped":
+                        return
+                    err_lines = [l for l in all_lines if any(k in l.lower() for k in ("error", "exception", "failed", "out of memory", "traceback"))]
+                    detail = err_lines[-1] if err_lines else (all_lines[-1] if all_lines else f"Exited with code {proc.returncode}")
+                    raise RuntimeError(f"Step '{step['name']}' exited with code {proc.returncode}: {detail}")
             if job.get("status") == "stopped":
                 return
+            proc_returncode = 0
             verification = cls.verify_artifact(target, base_model)
             history = (result_summary or {}).get("loss_history") or job["loss_history"]
             metrics = {
@@ -562,7 +690,8 @@ class TrainingService:
                 "backend": resolved["backend"],
                 "command_file": str(command_file),
                 "command_sha256": cls._sha256(command_file),
-                "exit_code": proc.returncode,
+                "exit_code": proc_returncode,
+                "steps": [s["name"] for s in steps],
                 "output_sha256": cls._sha256(target),
                 "total_steps": (result_summary or {}).get("steps") or job["current_step"],
                 "epochs": cfg["epochs"],
@@ -585,6 +714,25 @@ class TrainingService:
             job.update({"status": "completed", "progress_percent": 100.0, "artifact_verified": True, "verification": verification, "phase": "completed",
                         "output_file": str(target), "metrics_file": str(target.with_suffix(".metrics.json")), "final_loss": metrics["final_loss"]})
             job["log"].append(f"Completed: {target.name} ({metrics['output_size_mb']} MB, {verification['adapter_pairs']} LoRA modules) passed verification.")
+            if resolved["backend"] == "musubi":
+                try:
+                    conv = MusubiService.convert_lora_for_comfy(resolved["cwd"], resolved["python"], resolved["spec"], target)
+                    if conv:
+                        job["comfyui_file"] = str(conv)
+                        job["log"].append(f"ComfyUI-format copy written: {conv.name}")
+                except Exception as exc:
+                    job["log"].append(f"ComfyUI key conversion skipped: {exc}")
+            # Model card + usage snippets + runnable test script next to the adapter (never blocks completion).
+            try:
+                from app.services.evaluation_service import EvaluationService
+
+                card = EvaluationService.get_model_card(key, target.name, regenerate=True)
+                if card.get("success"):
+                    job["model_card"] = card.get("files", {})
+                    job["log"].append(f"Model card written: {card['files'].get('readme')}")
+            except Exception as exc:
+                logger.warning("Model card generation failed for %s: %s", target, exc)
+                job["log"].append(f"Model card could not be written: {exc}")
         except Exception as exc:
             if job.get("status") == "stopped":
                 return
@@ -610,9 +758,36 @@ class TrainingService:
         if not job:
             return {"status": "idle", "progress_percent": 0.0, "current_step": 0, "total_steps": 0, "current_loss": None, "loss_history": [], "log": [], "phase": "idle"}
         out = dict(job)
-        out["telemetry_verified"] = job.get("backend") in ("builtin", "kohya")
+        out["telemetry_verified"] = job.get("backend") in EXECUTING_BACKENDS
         out["loss_history"] = job["loss_history"][-600:]
         return out
+
+    @staticmethod
+    def _kill_process_tree(proc: Any) -> None:
+        """End a trainer and everything it started.
+
+        ``terminate()`` only reaches the direct child.  That is the venv launcher or ``accelerate launch``; the process
+        holding the GPU is a grandchild and would keep training."""
+        import psutil
+
+        for _ in range(3):  # repeat: a parent may spawn between the snapshot and the kill
+            try:
+                root = psutil.Process(proc.pid)
+                tree = root.children(recursive=True) + [root]
+            except psutil.NoSuchProcess:
+                break
+            for member in tree:
+                try:
+                    member.kill()
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    pass
+            _, alive = psutil.wait_procs(tree, timeout=5)
+            if not alive:
+                break
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            logger.error("Trainer process %s could not be stopped", proc.pid)
 
     @classmethod
     def stop_training(cls, project_dir: str) -> Dict[str, Any]:
@@ -623,13 +798,6 @@ class TrainingService:
             job.update({"status": "stopped", "phase": "stopped"})
             job["log"].append("Training manually stopped by user request.")
         if proc and proc.poll() is None:
-            try:
-                proc.terminate()
-                proc.wait(timeout=5)
-            except Exception:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
+            cls._kill_process_tree(proc)
         cls._active_procs.pop(key, None)
         return {"status": "stopped", "project_dir": key}

@@ -68,6 +68,8 @@ const SettingsManager = {
             setVal("cfg-comfyui-root", data.COMFYUI_ROOT);
             setVal("cfg-kohya-root", data.KOHYA_ROOT);
             setVal("cfg-kohya-python", data.KOHYA_PYTHON);
+            setVal("cfg-musubi-root", data.MUSUBI_ROOT);
+            setVal("cfg-musubi-python", data.MUSUBI_PYTHON);
             setVal("cfg-ollama-host", data.OLLAMA_HOST);
             this.loadRuntimeStatus();
 
@@ -101,20 +103,20 @@ const SettingsManager = {
             const driveData = drives[driveKey] || {};
             const driveFreeStr = driveData.free_gb !== undefined ? `${driveData.free_gb} GB free` : '';
             const drivePill = driveFreeStr 
-                ? `<span style="font-size: 0.7rem; background: rgba(255,255,255,0.08); padding: 2px 8px; border-radius: 4px; color: var(--text-dim); white-space: nowrap;">💽 Drive ${driveLetter} (${driveFreeStr})</span>` 
-                : `<span style="font-size: 0.7rem; background: rgba(255,255,255,0.08); padding: 2px 8px; border-radius: 4px; color: var(--text-dim); white-space: nowrap;">💽 Drive ${driveLetter}</span>`;
+                ? `<span style="font-size: 0.7rem; background: rgba(255,255,255,0.08); padding: 2px 8px; border-radius: 4px; color: var(--text-dim); white-space: nowrap;">Drive ${driveLetter} (${driveFreeStr})</span>` 
+                : `<span style="font-size: 0.7rem; background: rgba(255,255,255,0.08); padding: 2px 8px; border-radius: 4px; color: var(--text-dim); white-space: nowrap;">Drive ${driveLetter}</span>`;
 
             const escapedPath = loc.path.replace(/\\/g, '\\\\');
 
             const badge = loc.isPrimary 
-                ? `<span style="background: rgba(245,158,11,0.2); color: #fbbf24; border: 1px solid rgba(245,158,11,0.4); padding: 3px 8px; border-radius: 4px; font-size: 0.72rem; font-weight: 600;">⭐ Primary</span>`
+                ? `<span style="background: rgba(245,158,11,0.2); color: #fbbf24; border: 1px solid rgba(245,158,11,0.4); padding: 3px 8px; border-radius: 4px; font-size: 0.72rem; font-weight: 600;">Primary</span>`
                 : `<button type="button" class="btn-secondary" style="padding: 3px 8px; font-size: 0.72rem;" onclick="SettingsManager.setPrimaryModelPath('${escapedPath}')" title="Make this folder the primary download destination">Set Primary</button>
-                   <button type="button" class="btn-secondary" style="padding: 3px 8px; font-size: 0.72rem; color: #ef4444;" onclick="SettingsManager.removeModelPath('${escapedPath}')" title="Remove this search location">🗑️</button>`;
+                   <button type="button" class="btn-secondary" style="padding: 3px 8px; font-size: 0.72rem; color: #ef4444;" onclick="SettingsManager.removeModelPath('${escapedPath}')" title="Remove this search location">Remove</button>`;
 
             return `
                 <div style="display: flex; justify-content: space-between; align-items: center; background: rgba(0,0,0,0.35); border: 1px solid rgba(255,255,255,0.07); border-radius: 6px; padding: 8px 12px; gap: 8px;">
                     <div style="display: flex; align-items: center; gap: 10px; overflow: hidden; flex: 1;">
-                        <span style="font-size: 1.1rem;">📁</span>
+                        <span style="font-size: 1.1rem;"></span>
                         <div style="overflow: hidden; flex: 1;">
                             <div class="mono" style="font-size: 0.82rem; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500;" title="${loc.path}">
                                 ${loc.path}
@@ -123,7 +125,7 @@ const SettingsManager = {
                         ${drivePill}
                     </div>
                     <div style="display: flex; align-items: center; gap: 8px;">
-                        <button type="button" class="btn-secondary" style="padding: 3px 8px; font-size: 0.72rem;" onclick="SettingsManager.scanModels('${escapedPath}')" title="Scan models in this specific folder">🔍 Scan</button>
+                        <button type="button" class="btn-secondary" style="padding: 3px 8px; font-size: 0.72rem;" onclick="SettingsManager.scanModels('${escapedPath}')" title="Scan models in this specific folder">Scan</button>
                         ${badge}
                     </div>
                 </div>
@@ -194,7 +196,7 @@ const SettingsManager = {
         container.innerHTML = driveList.map(d => {
             const isLow = d.is_low_space || d.free_gb < 20;
             const barColor = isLow ? "#ef4444" : (d.percent_free < 25 ? "#f59e0b" : "#10b981");
-            const badgeText = isLow ? "⚠️ Low Space" : "✅ Plenty Space";
+            const badgeText = isLow ? " Low Space" : " Plenty Space";
             const badgeColor = isLow ? "#ef4444" : "#10b981";
 
             return `
@@ -219,21 +221,23 @@ const SettingsManager = {
             const el = document.getElementById(id);
             if (!el) return;
             el.innerHTML = exists 
-                ? `<span style="color: #10b981; font-weight: 600;">✅ Found</span>` 
-                : `<span style="color: #ef4444; font-weight: 600;">❌ Directory Not Found</span>`;
+                ? `<span style="color: #10b981; font-weight: 600;">Found</span>` 
+                : `<span style="color: #ef4444; font-weight: 600;">Directory Not Found</span>`;
         };
 
         setIndicator("status-download-dir", status.download_dir_exists);
         setIndicator("status-comfyui", status.comfyui_exists);
         setIndicator("status-kohya", status.kohya_root_exists);
         setIndicator("status-kohya-python", status.kohya_python_exists);
+        setIndicator("status-musubi", status.musubi_root_exists);
+        setIndicator("status-musubi-python", status.musubi_python_exists);
     },
 
     async scanModels(specificDir = null) {
         const resultEl = document.getElementById("models-scan-results");
         if (resultEl) {
             resultEl.style.display = "block";
-            resultEl.innerHTML = `<div style="color: var(--amber-primary); padding: 10px;">🔍 Scanning model directories across all locations...</div>`;
+            resultEl.innerHTML = `<div style="color: var(--amber-primary); padding: 10px;">Scanning model directories across all locations...</div>`;
         }
 
         try {
@@ -245,7 +249,7 @@ const SettingsManager = {
             const data = await res.json();
 
             if (!data.success) {
-                if (resultEl) resultEl.innerHTML = `<div style="color: #ef4444; padding: 10px;">❌ ${data.error}</div>`;
+                if (resultEl) resultEl.innerHTML = `<div style="color: #ef4444; padding: 10px;">${data.error}</div>`;
                 return;
             }
 
@@ -303,7 +307,7 @@ const SettingsManager = {
             }
             showToast(`Scanned ${data.total_models} models (${data.total_size_gb} GB) across configured locations.`, "success");
         } catch (e) {
-            if (resultEl) resultEl.innerHTML = `<div style="color: #ef4444; padding: 10px;">❌ Scan failed: ${e.message}</div>`;
+            if (resultEl) resultEl.innerHTML = `<div style="color: #ef4444; padding: 10px;">Scan failed: ${e.message}</div>`;
         }
     },
 
@@ -311,11 +315,15 @@ const SettingsManager = {
         const box = document.getElementById("runtime-status-box");
         if (!box) return;
         try {
+            clearTimeout(this.runtimeTimer);
             const rt = await fetch("/api/system/runtime").then(r => r.json());
-            const b = rt.builtin || {}, k = rt.kohya || {}, a = rt.accelerator || {};
+            if (rt.checking && box.offsetParent !== null) this.runtimeTimer = setTimeout(() => this.loadRuntimeStatus(), 4000);  // only while visible
+            const mark = t => t.available ? "OK" : (t.checking ? "…" : "--");
+            const b = rt.builtin || {}, k = rt.kohya || {}, mu = rt.musubi || {}, a = rt.accelerator || {};
             box.innerHTML = `
-                <div>${b.available ? "✅" : "⛔"} <strong>Built-in trainer</strong> (SD1.5 / SD2 / SDXL): ${b.reason || ""}</div>
-                <div>${k.available ? "✅" : "⛔"} <strong>kohya sd-scripts</strong> (FLUX / SD3): ${k.reason || ""}${k.hint ? ` — ${k.hint}` : ""}</div>
+                <div>${mark(b)} <strong>Built-in trainer</strong> (SD1.5 / SD2 / SDXL): ${b.reason || ""}</div>
+                <div>${mark(k)} <strong>kohya sd-scripts</strong> (FLUX.1 / SD3): ${k.reason || ""}${k.hint ? ` — ${k.hint}` : ""}</div>
+                <div>${mark(mu)} <strong>musubi-tuner</strong> (Z-Image / Qwen-Image / Wan / MiniMax-H3 / HunyuanVideo): ${mu.reason || ""}${mu.hint ? ` — ${mu.hint}` : ""}</div>
                 <div style="margin-top:4px;">Accelerator: ${a.backend} · torch ${a.torch_version || "?"} · ${a.platform}</div>`;
         } catch (e) {
             box.textContent = "Trainer status unavailable.";
@@ -331,6 +339,8 @@ const SettingsManager = {
             setIfEmpty("cfg-download-dir", d.models_dir);
             setIfEmpty("cfg-kohya-root", d.kohya_root);
             setIfEmpty("cfg-kohya-python", d.kohya_python);
+            setIfEmpty("cfg-musubi-root", d.musubi_root);
+            setIfEmpty("cfg-musubi-python", d.musubi_python);
             if (d.models_dir) await this.addModelPath(d.models_dir);
             showToast(`Found: ComfyUI ${d.comfyui_root ? "✓" : "✗"}, kohya ${d.kohya_root ? "✓" : "✗"}. Review the fields and press Save.`, d.comfyui_root || d.kohya_root ? "success" : "info");
         } catch (e) {
@@ -346,6 +356,8 @@ const SettingsManager = {
             COMFYUI_ROOT: val("cfg-comfyui-root"),
             KOHYA_ROOT: val("cfg-kohya-root"),
             KOHYA_PYTHON: val("cfg-kohya-python"),
+            MUSUBI_ROOT: val("cfg-musubi-root"),
+            MUSUBI_PYTHON: val("cfg-musubi-python"),
             OLLAMA_HOST: val("cfg-ollama-host")
         };
 
@@ -468,7 +480,7 @@ const FolderBrowser = {
     async navigate(path) {
         const container = document.getElementById("browser-items-container");
         if (container) {
-            container.innerHTML = `<div style="color: var(--amber-primary); padding: 25px; text-align: center;">📂 Scanning filesystem...</div>`;
+            container.innerHTML = `<div style="color: var(--amber-primary); padding: 25px; text-align: center;">Scanning filesystem...</div>`;
         }
 
         try {
@@ -478,7 +490,7 @@ const FolderBrowser = {
 
             if (!data.success) {
                 if (container) {
-                    container.innerHTML = `<div style="color: #ef4444; padding: 25px; text-align: center;">❌ ${data.error || 'Failed to read directory'}</div>`;
+                    container.innerHTML = `<div style="color: #ef4444; padding: 25px; text-align: center;">${data.error || 'Failed to read directory'}</div>`;
                 }
                 return;
             }
@@ -515,7 +527,7 @@ const FolderBrowser = {
 
         } catch (e) {
             if (container) {
-                container.innerHTML = `<div style="color: #ef4444; padding: 20px;">❌ Network error: ${e.message}</div>`;
+                container.innerHTML = `<div style="color: #ef4444; padding: 20px;">Network error: ${e.message}</div>`;
             }
         }
     },
@@ -547,8 +559,8 @@ const FolderBrowser = {
 
         let html = `
             <button type="button" class="browser-breadcrumb-chip" onclick="FolderBrowser.navigate('')" title="All Connected Storage Drives">
-                💽 Drives
-            </button>
+                 Drives
+</button>
         `;
 
         bcs.forEach((bc, idx) => {
@@ -559,7 +571,7 @@ const FolderBrowser = {
                 <span style="color: var(--text-dim); font-size: 0.76rem;">›</span>
                 <button type="button" class="browser-breadcrumb-chip" style="${style}" onclick="FolderBrowser.navigate('${escaped}')">
                     ${bc.name}
-                </button>
+</button>
             `;
         });
 
@@ -574,10 +586,10 @@ const FolderBrowser = {
             const currentComfy = document.getElementById("cfg-comfyui-root")?.value?.trim();
 
             const locs = [
-                { name: "💽 All Drives", path: "" }
+                { name: "All Drives", path: "" }
             ];
-            if (currentModels) locs.push({ name: "🎯 Current Models", path: currentModels });
-            if (currentComfy) locs.push({ name: "⚡ ComfyUI Root", path: currentComfy });
+            if (currentModels) locs.push({ name: " Current Models", path: currentModels });
+            if (currentComfy) locs.push({ name: " ComfyUI Root", path: currentComfy });
 
             quickContainer.innerHTML = locs.map(l => {
                 const escaped = l.path.replace(/\\/g, '\\\\');
@@ -599,7 +611,7 @@ const FolderBrowser = {
                 const escaped = d.path.replace(/\\/g, '\\\\');
                 return `
                     <div class="browser-sidebar-item" style="${activeStyle}" onclick="FolderBrowser.navigate('${escaped}')" title="${d.name}: ${d.free_gb || 0} GB free of ${d.total_gb || 0} GB">
-                        <span style="font-weight: 600;">💽 ${d.path}</span>
+                        <span style="font-weight: 600;">${d.path}</span>
                         <span style="font-size: 0.7rem; color: var(--text-dim);">${freeStr}</span>
                     </div>
                 `;
@@ -625,9 +637,9 @@ const FolderBrowser = {
 
         container.innerHTML = filtered.map(it => {
             const isSelected = this.selectedPath.toLowerCase() === it.path.toLowerCase();
-            const icon = it.is_drive ? "💽" : "📁";
+            const icon = it.is_drive ? "[drive]" : "[dir]";
             const modelBadge = it.is_model_dir 
-                ? `<span style="background: rgba(245,158,11,0.2); color: #fbbf24; border: 1px solid rgba(245,158,11,0.4); padding: 2px 8px; border-radius: 4px; font-size: 0.72rem; font-weight: 600;">✨ Models</span>` 
+                ? `<span style="background: rgba(245,158,11,0.2); color: #fbbf24; border: 1px solid rgba(245,158,11,0.4); padding: 2px 8px; border-radius: 4px; font-size: 0.72rem; font-weight: 600;">Models</span>` 
                 : "";
 
             const freeBadge = it.is_drive && it.free_gb 
@@ -655,8 +667,8 @@ const FolderBrowser = {
                     <div style="display: flex; align-items: center; gap: 8px;">
                         ${freeBadge}
                         <button type="button" class="btn-secondary" style="padding: 4px 10px; font-size: 0.75rem;" onclick="event.stopPropagation(); FolderBrowser.navigate('${escapedPath}')">
-                            Open ➔
-                        </button>
+                            Open 
+</button>
                     </div>
                 </div>
             `;

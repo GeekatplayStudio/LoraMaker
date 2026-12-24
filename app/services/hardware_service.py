@@ -197,9 +197,12 @@ class HardwareService:
         if family == "flux":
             batch_size = 1
             grad_accum = 1 if vram >= 23 else (2 if vram >= 16 else 4)
-        elif family in ("video", "dit"):
+        elif family in ("zimage", "qwen_image", "flux2"):
             batch_size = 1
-            grad_accum = 2 if vram >= 23 else 4
+            grad_accum = 1 if vram >= 16 else 2
+        elif family in ("wan", "minimax_h3", "hunyuan_video", "ltx2", "video", "dit"):
+            batch_size = 1
+            grad_accum = 1 if vram >= 23 else 2
         elif family == "sdxl":
             batch_size = 2 if vram >= 20 else 1
             grad_accum = 1 if vram >= 12 else (2 if vram >= 8 else 4)
@@ -213,7 +216,7 @@ class HardwareService:
             if not cuda:
                 resolution, rank, alpha, batch_size = 512, 8, 8, 1
 
-        target_steps = 1200 if family in ("sdxl", "flux") else 1500
+        target_steps = 1200 if family in ("sdxl", "flux", "zimage", "qwen_image", "flux2") else (800 if family in ("wan", "minimax_h3", "hunyuan_video", "ltx2") else 1500)
         images = max(1, dataset_frame_count)
         repeats = max(1, min(20, round(target_steps / (images * 10))))
         epochs = desired_epochs or max(2, min(20, round(target_steps / max(1, images * repeats))))

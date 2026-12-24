@@ -79,7 +79,7 @@ const Supervisor = {
         const msg = document.createElement("div");
         msg.className = `chat-message ${sender}`;
 
-        const avatar = sender === "supervisor" ? "🎬" : "👤";
+        const avatar = sender === "supervisor" ? "A" : "U";
         msg.innerHTML = `
             <div class="msg-avatar">${avatar}</div>
             <div class="msg-bubble">${this.formatMarkdown(text)}</div>
@@ -95,7 +95,7 @@ const Supervisor = {
         msg.className = "chat-message supervisor";
         msg.id = id;
         msg.innerHTML = `
-            <div class="msg-avatar">🎬</div>
+            <div class="msg-avatar"></div>
             <div class="msg-bubble" style="color: var(--amber-primary);">
                 <em>Consulting specialized studio agents...</em>
             </div>

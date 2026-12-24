@@ -69,7 +69,10 @@ def test_generate_suggested_prompts_are_subject_agnostic(active_project):
     assert res["trigger_token"] == "subj_v1"
     assert len(res["prompts"]) >= 5
     for p in res["prompts"]:
-        assert p["positive"].startswith("subj_v1")
+        if p["id"] == "no_trigger":
+            assert "subj_v1" not in p["positive"]  # deliberate leak check
+        else:
+            assert p["positive"].startswith("subj_v1")
         assert "rubber" not in p["positive"].lower() and "cartoon" not in p["positive"].lower()
 
 

@@ -44,11 +44,12 @@ class DatasetService:
     @staticmethod
     def average_hash(image: Any, size: int = 8) -> int:
         """Perceptual average-hash used for near-duplicate detection."""
+        import numpy as np
         from PIL import Image
 
         small = image.convert("L").resize((size, size), Image.Resampling.LANCZOS)
-        pixels = list(small.getdata())
-        avg = sum(pixels) / len(pixels)
+        pixels = np.asarray(small, dtype=np.float32).reshape(-1)  # Image.getdata() is deprecated in Pillow 12
+        avg = float(pixels.mean())
         bits = 0
         for i, p in enumerate(pixels):
             if p > avg:

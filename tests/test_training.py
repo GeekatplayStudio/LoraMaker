@@ -50,7 +50,7 @@ def test_start_training_rejects_uncaptioned_dataset(temp_project_dir):
 
 def test_external_architecture_produces_handoff_not_weights(temp_project_dir):
     _project_with_images(temp_project_dir, n=3)
-    res = TrainingService.start_training_pipeline(project_dir=temp_project_dir, base_model="wan-2.1-t2v", backend="external", execution_mode="validate_only", repeats=2)
+    res = TrainingService.start_training_pipeline(project_dir=temp_project_dir, base_model="ltx-2", backend="external", execution_mode="validate_only", repeats=2)
     assert res["status"] == "handoff"
     handoff = Path(res["handoff_file"])
     assert handoff.exists()

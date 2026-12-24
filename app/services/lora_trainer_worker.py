@@ -149,6 +149,10 @@ def compute_bucket(width: int, height: int, base_resolution: int, step: int = 64
 
 
 def fit_cover(image, bw: int, bh: int):
+    """Uniformly scale to cover ``bw x bh`` and centre-crop; returns ``(image, (crop_left, crop_top))``.
+
+    The crop offsets are reported so SDXL can receive honest ``crop_coords_top_left``
+    micro-conditioning (the same convention kohya uses)."""
     from PIL import Image
 
     w, h = image.size
@@ -156,7 +160,7 @@ def fit_cover(image, bw: int, bh: int):
     nw, nh = max(bw, round(w * scale)), max(bh, round(h * scale))
     resized = image.resize((nw, nh), Image.Resampling.LANCZOS)
     left, top = (nw - bw) // 2, (nh - bh) // 2
-    return resized.crop((left, top, left + bw, top + bh))
+    return resized.crop((left, top, left + bw, top + bh)), (left, top)
 
 
 def load_samples(root: Path, caption_ext: str) -> List[Dict[str, Any]]:
@@ -343,15 +347,17 @@ def main() -> None:
                 im = im.convert("RGB")
                 w, h = im.size
                 bw, bh = compute_bucket(w, h, args.resolution)
+                crop = (0, 0)
                 if (w, h) != (bw, bh):
-                    im = fit_cover(im, bw, bh)
+                    im, crop = fit_cover(im, bw, bh)
                 variants = [im] + ([im.transpose(Image.FLIP_LEFT_RIGHT)] if args.flip_aug else [])
                 for v in variants:
                     arr = torch.from_numpy(np.asarray(v, dtype=np.float32) / 127.5 - 1.0).permute(2, 0, 1).unsqueeze(0)
                     lat = vae.encode(arr.to(device, dtype=vae_dtype)).latent_dist.sample() * scaling
                     if torch.isnan(lat).any():
                         raise RuntimeError(f"VAE produced NaN latents for {s['path'].name}; try --vae_path with an fp16-fixed VAE.")
-                    entry = {"latents": lat.squeeze(0).to("cpu", dtype=torch.float16), "caption": s["caption"], "repeats": s["repeats"], "size": (bw, bh), "name": s["path"].name}
+                    entry = {"latents": lat.squeeze(0).to("cpu", dtype=torch.float16), "caption": s["caption"], "repeats": s["repeats"], "size": (bw, bh),
+                             "orig": (w, h), "crop": crop, "name": s["path"].name}
                     buckets.setdefault((bw, bh), []).append(len(cached))
                     cached.append(entry)
             if (i + 1) % 10 == 0 or i + 1 == len(samples):
@@ -453,7 +459,8 @@ def main() -> None:
     if args.max_train_steps > 0:
         total_steps = min(total_steps, args.max_train_steps)
     lr_scheduler = get_scheduler(args.lr_scheduler, optimizer=optimizer, num_warmup_steps=args.lr_warmup_steps, num_training_steps=total_steps)
-    scaler = torch.cuda.amp.GradScaler() if (mp == "fp16" and device.type == "cuda") else None
+    # fp16 needs loss scaling; bf16/fp32 do not.  torch.amp.GradScaler is the non-deprecated API (torch >= 2.3).
+    scaler = torch.amp.GradScaler("cuda") if (mp == "fp16" and device.type == "cuda") else None
     logger.info("Plan: %d epochs × %d steps = %d optimizer steps (batch %d, accumulation %d)", args.max_train_epochs, steps_per_epoch, total_steps, args.train_batch_size, args.gradient_accumulation_steps)
     print(f"PLAN total_steps={total_steps} steps_per_epoch={steps_per_epoch} epochs={args.max_train_epochs}", flush=True)
 
@@ -560,7 +567,8 @@ def main() -> None:
 
             added = None
             if is_sdxl:
-                time_ids = torch.tensor([[bh, bw, 0, 0, bh, bw]] * bsz, device=device, dtype=weight_dtype)
+                # SDXL micro-conditioning: (original_h, original_w, crop_top, crop_left, target_h, target_w) per sample.
+                time_ids = torch.tensor([[e["orig"][1], e["orig"][0], e["crop"][1], e["crop"][0], bh, bw] for e in entries], device=device, dtype=weight_dtype)
                 added = {"text_embeds": pooled.to(dtype=weight_dtype), "time_ids": time_ids}
 
             with autocast_ctx:

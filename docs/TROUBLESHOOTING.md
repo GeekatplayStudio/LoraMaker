@@ -2,6 +2,10 @@
 
 Open **Logs & Errors** in the header first: every failed request and trainer crash is recorded with the Python traceback, and “Copy diagnostic report” gives you a Markdown snapshot to paste into an issue.
 
+## Architecture card says “checking…”
+
+The studio is testing whether that trainer's Python environment really works, which means loading PyTorch from disk. The first check after an install or update can take a few minutes on a hard drive or a busy computer; the page stays usable and updates by itself. A successful check is remembered in `.cache/trainer_probes.json` until the environment changes. To force a new check, open `http://127.0.0.1:7860/api/system/runtime?refresh=true`.
+
 ## Architecture card says “unavailable”
 
 | Message | Fix |
@@ -12,6 +16,17 @@ Open **Logs & Errors** in the header first: every failed request and trainer cra
 | `ModuleNotFoundError: No module named 'toml'` (kohya) | The configured interpreter is not the kohya venv. Set *Python interpreter for kohya* to `<kohya>/venv/Scripts/python.exe` or run `install_kohya.ps1`. |
 | `Missing companion models: clip_l, t5xxl, ae` (FLUX) | Put `clip_l.safetensors` and `t5xxl_fp16.safetensors` (or fp8) in `clip/` or `text_encoders/`, `ae.safetensors` in `vae/` of any configured model folder. |
 | `'x' is a FLUX.1 checkpoint and cannot train a Stable Diffusion XL LoRA` | Pick a base checkpoint that matches the architecture card. |
+
+## musubi-tuner architectures (Z-Image / Qwen-Image / Wan / MiniMax-H3)
+
+| Message | Fix |
+| --- | --- |
+| `musubi-tuner is not installed at ...` | Run `install_musubi.ps1` (Windows) / `install_musubi.sh`, or point *Settings → musubi-tuner directory* + *Python interpreter* at an existing checkout. Needs Python 3.10-3.12. |
+| `No trainable Qwen-Image weights ... N file(s) skipped: fp8_scaled` | The trainer only loads bf16/fp16 (Qwen-Image also rejects plain fp8). Download the Comfy-Org `*_bf16` file listed in the card description; the fp8 file stays usable for ComfyUI inference. |
+| `Missing companion models: text_encoder` | Put `qwen_3_4b` (Z-Image), `qwen_2.5_vl_7b` (Qwen-Image), `umt5-xxl-enc-bf16` (Wan) or `qwen3vl_32b_minimax_h3_int8_convrot` (MiniMax) in `text_encoders/`; fp8_scaled / nvfp4 text encoders are skipped for training. |
+| `Step 'caching latents' exited ...` | Read the last log lines: usually an image the VAE cannot open or a video clip shorter than `target_frames`. Remove it from `Keyframes_Out` / `Training/clips`. |
+| `CUDA out of memory` during training | The studio already sets fp8 + block swap from your VRAM; lower the resolution (Training resolution 768), set rank 8, or remove video clips from `Training/clips`. MiniMax-H3 on 24 GB is experimental. |
+| Z-Image LoRA does nothing in ComfyUI | Load the `<name>_comfy.safetensors` copy (converted keys); the Deploy button copies that one automatically. |
 
 ## Captioning
 
@@ -35,6 +50,14 @@ Open **Logs & Errors** in the header first: every failed request and trainer cra
 - **LoRA family does not match base checkpoint**: choose a base of the same family the LoRA was trained on.
 - **First render is slow**: the pipeline is loaded once per checkpoint and cached in VRAM. `POST /api/evaluation/unload` frees it.
 - **Difference metric is tiny**: the LoRA barely changes the image. Train longer, raise the learning rate, or check that the prompt contains the trigger token.
+- **Leak check prompt still shows the subject**: the adapter fires without its trigger. Captions were too uniform (the same style words in every caption) or the run was long; add varied backgrounds, caption the differences, use caption dropout, or pick an earlier epoch checkpoint.
+- **Model card says "not recorded"**: the adapter was not trained by this studio (no `.metrics.json`), so training values are unknown and are not guessed. Usage instructions and prompts still work.
+
+## Installation
+
+- **`install.bat` / `install.ps1` chose the wrong PyTorch build**: run `.\install.ps1 -Torch cu126` (driver 528+, up to RTX 40xx), `-Torch cu130` (RTX 50xx, driver 580+) or `-Torch cpu`.
+- **`OSError: Could not load this library: ...torchaudio...`** after an upgrade: a stale torchaudio; `venv\Scripts\pip uninstall -y torchaudio` (the installers do this automatically).
+- **`prodigyopt unavailable`**: `venv\Scripts\pip install prodigyopt`; until then the Prodigy option falls back to AdamW with a warning in the trainer log.
 
 ## Storage & paths
 
@@ -43,8 +66,4 @@ Open **Logs & Errors** in the header first: every failed request and trainer cra
 
 ## Tests
 
-```bash
-venv\Scripts\python -m pytest tests -q
-```
-
-The suite does not load models or call the GPU; Ollama tests skip gracefully when Ollama is offline.
+See [TESTING.md](TESTING.md): `pytest tests -q` (unit + integration, no GPU), `tests\mutation\run_mutations.py` (mutation testing), `LORAMAKER_E2E=1` (real GPU end-to-end).
