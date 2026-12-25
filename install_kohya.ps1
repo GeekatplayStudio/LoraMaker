@@ -1,73 +1,98 @@
-# Geekatplay LoRA Maker - optional kohya sd-scripts environment (needed only for FLUX / SD3 LoRA training)
-# Creates external\sd-scripts (sd3 branch) with its own virtual environment so its pinned
-# dependency versions never conflict with the studio's environment.
+# Geekatplay LoRA Maker - optional kohya sd-scripts environment (FLUX.1 / SD3 LoRA training)
 #
-# Usage:  .\install_kohya.ps1            (installs into .\external\sd-scripts + .\external\kohya_venv)
-#         .\install_kohya.ps1 -Root D:\kohya   (custom location)
+# Double-click install_kohya.bat, or run:   powershell -ExecutionPolicy Bypass -File install_kohya.ps1
+#
+# Puts kohya-ss/sd-scripts (sd3 branch) in .\external\sd-scripts with its own environment in
+# .\external\kohya_venv, so its pinned package versions never touch the studio's environment, and
+# registers both in user_settings.json.  Safe to run again: it repairs and updates what is there.
+#
+#   -Root D:\kohya           install somewhere else
+#   -Torch cu126|cu130|cpu   use this PyTorch build instead of detecting it
+#   -TorchIndex <url>        use this PyTorch package index (overrides -Torch)
+#   -Branch sd3 / -Ref <tag> which version of sd-scripts to fetch
+#   -Update                  fetch the newest sd-scripts into an existing checkout
+#   -Python C:\...\python.exe   -Recreate   -InstallPython     as in install.ps1
 
 [CmdletBinding()]
 param(
     [string]$Root = "",
     [string]$Branch = "sd3",
-    [string]$TorchIndex = "https://download.pytorch.org/whl/cu126"
+    [string]$Ref = "",
+    [ValidateSet("auto", "cu126", "cu130", "cpu")]
+    [string]$Torch = "auto",
+    [string]$TorchIndex = "",
+    [string]$Python = "",
+    [switch]$Update,
+    [switch]$Recreate,
+    [switch]$InstallPython
 )
 
 $ErrorActionPreference = "Stop"
-# $PSScriptRoot is not available while param() defaults are evaluated, so resolve the default here.
-$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-if (-not $Root) { $Root = Join-Path $ScriptDir "external" }
+$Here = Split-Path -Parent $MyInvocation.MyCommand.Path
+. (Join-Path $Here "scripts\install_common.ps1")
+if (-not $Root) { $Root = Join-Path $Here "external" }
+
 Write-Host "==============================================================" -ForegroundColor Cyan
-Write-Host "  kohya sd-scripts installer (FLUX / SD3 backend)" -ForegroundColor Yellow
+Write-Host "  kohya sd-scripts installer (FLUX.1 / SD3 training)" -ForegroundColor Yellow
 Write-Host "==============================================================" -ForegroundColor Cyan
 
-if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Write-Host "[ERROR] git is required (https://git-scm.com)." -ForegroundColor Red; exit 1 }
-if (-not (Get-Command python -ErrorAction SilentlyContinue)) { Write-Host "[ERROR] python 3.10+ is required." -ForegroundColor Red; exit 1 }
+$constraints = $null
+try {
+    Start-InstallLog (Join-Path $Here "install_kohya.log") "kohya sd-scripts install"
+    New-Item -ItemType Directory -Force -Path $Root | Out-Null
+    $Root = (Resolve-Path -LiteralPath $Root).Path
+    $scripts = Join-Path $Root "sd-scripts"
+    $venv = Join-Path $Root "kohya_venv"
+    Test-Machine -Dir $Root -NeedGb 12
+    Assert-NotRunning $venv "A training run"
 
-New-Item -ItemType Directory -Force -Path $Root | Out-Null
-$scripts = Join-Path $Root "sd-scripts"
-$venv = Join-Path $Root "kohya_venv"
+    Initialize-Checkout -Url "https://github.com/kohya-ss/sd-scripts.git" -Dir $scripts -Marker "library\train_util.py" -Branch $Branch -Ref $Ref -Update:$Update
 
-if (-not (Test-Path (Join-Path $scripts "library"))) {
-    Write-Host "[INFO] Cloning kohya-ss/sd-scripts ($Branch branch)..." -ForegroundColor Cyan
-    git clone --depth 1 --branch $Branch https://github.com/kohya-ss/sd-scripts.git $scripts
-} else {
-    Write-Host "[INFO] sd-scripts already present at $scripts" -ForegroundColor Green
+    # sd-scripts' pinned packages have no builds for Python 3.13 yet
+    $py = Initialize-Venv -Dir $venv -Preferred @(12, 11, 10) -Explicit $Python -Recreate:$Recreate -InstallPython:$InstallPython -For "kohya sd-scripts"
+
+    if ($TorchIndex) {
+        Write-Info "Installing PyTorch from $TorchIndex"
+        [void](Invoke-Pip $py @("install", "--upgrade", "torch", "torchvision", "--index-url", $TorchIndex) "Installing PyTorch")
+    } else {
+        [void](Install-TorchForMachine -Python $py -Requested $Torch)
+    }
+    $constraints = New-TorchConstraints $py
+    $before = Get-InstalledTorchBuild $py
+
+    Write-Info "Installing the sd-scripts packages"
+    # requirements.txt ends with "-e .", so pip has to run inside the checkout
+    $pipArgs = @("-m", "pip", "install", "-r", "requirements.txt", "-c", $constraints, "--disable-pip-version-check", "--retries", "5", "--timeout", "30")
+    $code = Invoke-Native $py $pipArgs -WorkingDirectory $scripts
+    if ($code -ne 0) { Start-Sleep -Seconds 5; $code = Invoke-Native $py $pipArgs -WorkingDirectory $scripts }
+    if ($code -ne 0) { Stop-Install "Installing the sd-scripts packages failed (pip exit code $code). The lines above show the reason." }
+    if (-not (Invoke-Pip $py @("install", "bitsandbytes", "prodigyopt", "lion-pytorch", "-c", $constraints) "Installing the optional optimizers" -Optional)) {
+        Write-Warn "The optional optimizers (bitsandbytes, prodigyopt, lion-pytorch) could not be installed. AdamW still works."
+    }
+    $after = Get-InstalledTorchBuild $py
+    if ($after -ne $before) { Stop-Install "PyTorch changed from build '$before' to '$after' while the packages were installed. Please report this with install_kohya.log." }
+
+    Write-Info "Checking the environment"
+    $check = "import torch, toml, voluptuous, imagesize, library.train_util; print('  [ OK ] sd-scripts imports | torch', torch.__version__, '| CUDA', torch.cuda.is_available())"
+    $code = Invoke-Native $py @("-c", $check) -WorkingDirectory $scripts
+    if ($code -ne 0) { Stop-Install "sd-scripts cannot be imported in its environment (see the error above)." }
+
+    Set-StudioSettings -File (Join-Path $Here "user_settings.json") -Values @{ KOHYA_ROOT = $scripts; KOHYA_PYTHON = $py }
+
+    Write-Summary "kohya sd-scripts is ready and registered with the studio."
+    Write-Host "    KOHYA_ROOT   = $scripts"
+    Write-Host "    KOHYA_PYTHON = $py"
+    Write-Host "  FLUX.1 needs: flux1-dev.safetensors in <models>\unet (or diffusion_models), clip_l + t5xxl in" -ForegroundColor Yellow
+    Write-Host "  <models>\clip (or text_encoders), ae.safetensors in <models>\vae." -ForegroundColor Yellow
+    Write-Host "  Restart the studio; FLUX.1 and SD3 then show as trainable." -ForegroundColor Yellow
+    exit 0
+} catch {
+    Write-Host ""
+    Write-Err $_.Exception.Message
+    Write-Log ($_ | Out-String)
+    Write-Host "  The studio itself is not affected. Fix the cause above and run this installer again." -ForegroundColor Yellow
+    Write-Host "  Help: docs\INSTALL.md   Log: $Here\install_kohya.log" -ForegroundColor Yellow
+    exit 1
+} finally {
+    if ($constraints -and (Test-Path -LiteralPath $constraints)) { Remove-Item -LiteralPath $constraints -Force -ErrorAction SilentlyContinue }
 }
-
-if (-not (Test-Path (Join-Path $venv "Scripts\python.exe"))) {
-    Write-Host "[INFO] Creating dedicated virtual environment $venv ..." -ForegroundColor Cyan
-    python -m venv $venv
-}
-$py = Join-Path $venv "Scripts\python.exe"
-& $py -m pip install --upgrade pip wheel setuptools --quiet
-
-Write-Host "[INFO] Installing PyTorch ($TorchIndex)..." -ForegroundColor Cyan
-& $py -m pip install torch torchvision --index-url $TorchIndex
-
-Write-Host "[INFO] Installing sd-scripts requirements..." -ForegroundColor Cyan
-Push-Location $scripts
-& $py -m pip install -r requirements.txt
-& $py -m pip install bitsandbytes prodigyopt lion-pytorch
-Pop-Location
-
-Write-Host "[INFO] Verifying..." -ForegroundColor Cyan
-Push-Location $scripts
-& $py -c "import torch, toml, voluptuous, imagesize, library.train_util; print('  [OK] kohya importable | torch', torch.__version__, '| CUDA', torch.cuda.is_available())"
-Pop-Location
-
-# Register with the studio (user_settings.json)
-$settingsFile = Join-Path $ScriptDir "user_settings.json"
-$data = @{}
-if (Test-Path $settingsFile) { $data = Get-Content $settingsFile -Raw | ConvertFrom-Json }
-$obj = @{}
-if ($data) { $data.PSObject.Properties | ForEach-Object { $obj[$_.Name] = $_.Value } }
-$obj["KOHYA_ROOT"] = (Resolve-Path $scripts).Path
-$obj["KOHYA_PYTHON"] = (Resolve-Path $py).Path
-[System.IO.File]::WriteAllText($settingsFile, ($obj | ConvertTo-Json -Depth 4), (New-Object System.Text.UTF8Encoding $false))  # no BOM
-
-Write-Host ""
-Write-Host "  kohya ready. Settings updated:" -ForegroundColor Green
-Write-Host "    KOHYA_ROOT   = $scripts"
-Write-Host "    KOHYA_PYTHON = $py"
-Write-Host "  Put flux1-dev.safetensors in <models>/unet, clip_l + t5xxl in <models>/clip (or text_encoders), ae.safetensors in <models>/vae." -ForegroundColor Yellow
-Write-Host "  Restart the studio; FLUX.1 will show as trainable." -ForegroundColor Yellow

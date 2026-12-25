@@ -1,51 +1,54 @@
 @echo off
-chcp 65001 >nul
 setlocal
-title "Geekatplay LoRA Maker Studio - Vladimir Chopine"
+title Geekatplay LoRA Maker
 cd /d "%~dp0"
+chcp 65001 >nul
 
 echo ==============================================================
-echo   Geekatplay LoRA Maker v3.1.0
+echo   Geekatplay LoRA Maker
 echo   Video - dataset - captions - real LoRA training - A/B test
 echo   Vladimir Chopine (Geekatplay Studio)
 echo   https://github.com/GeekatplayStudio/LoraMaker.git
 echo ==============================================================
 echo.
 
-if exist "venv\Scripts\activate.bat" goto :use_venv
+set "PY=%~dp0venv\Scripts\python.exe"
+if not exist "%PY%" goto :need_install
 
-echo [WARN] Virtual environment 'venv' was not found.
-goto :check_packages
-
-:use_venv
-call venv\Scripts\activate.bat
-echo [INFO] Activated virtual environment (venv).
-
-:check_packages
-python -c "import uvicorn, fastapi" >nul 2>&1
+rem The environment exists; make sure it still starts and has the web server packages.
+"%PY%" -c "import uvicorn, fastapi, torch" >nul 2>&1
 if %errorlevel% equ 0 goto :launch
 
-echo [WARN] Required studio packages (FastAPI, Uvicorn) are not installed!
-echo Please run install.bat first to configure your environment.
+echo [WARN] The Python environment is incomplete or damaged. Details:
+"%PY%" "%~dp0scripts\check_install.py" --skip-app
+goto :offer_install
+
+:need_install
+echo [WARN] The studio is not installed yet (no venv folder).
+
+:offer_install
 echo.
-set /p RUN_SETUP="Would you like to run install.bat now? (Y/N) [default: Y]: "
-if /i "%RUN_SETUP%"=="" set RUN_SETUP=Y
-if /i "%RUN_SETUP%"=="Y" (
-    call install.bat
-    exit /b 0
+set "RUN_SETUP=Y"
+set /p RUN_SETUP="Run the installer now? (Y/N) [Y]: "
+if /i not "%RUN_SETUP:~0,1%"=="Y" exit /b 1
+call "%~dp0install.bat" -NoLaunch
+if errorlevel 1 exit /b 1
+"%PY%" -c "import uvicorn, fastapi, torch" >nul 2>&1
+if errorlevel 1 (
+    echo [ERROR] The environment still does not work. See install.log and docs\INSTALL.md.
+    pause
+    exit /b 1
 )
-echo Attempting to launch anyway...
 
 :launch
-echo [INFO] Launching studio backend and opening browser at http://127.0.0.1:7860 ...
-echo [INFO] Press CTRL+C in this console to stop the server.
+echo [INFO] Starting the studio. Press CTRL+C in this window to stop it.
 echo.
-
-python run_app.py %*
-
-if %errorlevel% neq 0 (
+"%PY%" "%~dp0run_app.py" %*
+set "RC=%errorlevel%"
+if not "%RC%"=="0" (
     echo.
-    echo [ERROR] Application exited with error code %errorlevel%.
-    echo Check the terminal output above or the logs in the console.
+    echo [ERROR] The studio stopped with error code %RC%. The lines above show why.
+    echo         If it never started, run install.bat again; it repairs the environment.
     pause
 )
+exit /b %RC%

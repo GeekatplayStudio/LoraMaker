@@ -59,7 +59,7 @@ class MusubiService:
     def probe(cls, root: Path, python_exe: Optional[str], wait: bool = True) -> Dict[str, Any]:
         """Check that the interpreter imports musubi_tuner + accelerate + torch (see ``EnvProbe`` for caching)."""
         if not python_exe:
-            return {"ok": False, "python": None, "reason": "No musubi Python interpreter configured or found (run install_musubi.ps1)."}
+            return {"ok": False, "python": None, "reason": "No musubi Python interpreter configured or found (run install_musubi.bat)."}
         code = "import torch, accelerate, safetensors, toml, musubi_tuner; print('OK', torch.__version__, torch.cuda.is_available())"
         return EnvProbe.check("musubi-tuner", python_exe, code, cwd=str(root), watch=[root / "src" / "musubi_tuner", root / ".git" / "HEAD"], wait=wait)
 
@@ -73,14 +73,14 @@ class MusubiService:
         scripts = root / "src" / "musubi_tuner"
         if not (scripts / "zimage_train_network.py").is_file():
             return {"available": False, "root": str(root), "python": None,
-                    "reason": f"musubi-tuner is not installed at '{root}' (run install_musubi.ps1 / install_musubi.sh or set MUSUBI_ROOT in Settings).",
-                    "hint": "install_musubi.ps1 clones kohya-ss/musubi-tuner into external/ with its own virtual environment."}
+                    "reason": f"musubi-tuner is not installed at '{root}' (run install_musubi.bat / install_musubi.sh or set MUSUBI_ROOT in Settings).",
+                    "hint": "install_musubi.bat clones kohya-ss/musubi-tuner into external/ with its own virtual environment."}
         py = cfg.get("MUSUBI_PYTHON") or cls.find_python(root)
         probe = cls.probe(root, py, wait=wait)
         if probe.get("checking") or probe.get("timed_out"):
             return {"available": False, "checking": True, "root": str(root), "python": py, "reason": probe["reason"]}
         if not probe["ok"]:
-            return {"available": False, "root": str(root), "python": py, "reason": probe["reason"], "hint": "Run install_musubi.ps1 or set MUSUBI_PYTHON to the interpreter of the musubi virtual environment."}
+            return {"available": False, "root": str(root), "python": py, "reason": probe["reason"], "hint": "Run install_musubi.bat or set MUSUBI_PYTHON to the interpreter of the musubi virtual environment."}
         return {"available": True, "root": str(root), "python": py, "reason": probe["reason"],
                 "scripts": sorted(p.name for p in scripts.glob("*_train_network.py"))}
 

@@ -29,30 +29,48 @@ Everything is model-agnostic (architectures are a registry, checkpoints are reco
 
 ## Requirements
 
-- Python 3.10 – 3.13, Git
+- Windows 10 / 11 (Linux and macOS work with `install.sh`), Python 3.10 – 3.13 (3.12 is the tested version), about 8 GB of disk space
 - A GPU is strongly recommended: NVIDIA 6 GB+ for SD 1.5, 8 GB+ for SDXL, 16 GB+ for FLUX (via kohya). CPU / Apple Silicon work for small SD 1.5 runs.
 - [Ollama](https://ollama.ai) with a vision model for automatic captions: `ollama pull qwen2.5vl:7b` (optional but recommended)
 - Base checkpoints you already have (ComfyUI / A1111 folders are used in place), e.g. `sd_xl_base_1.0.safetensors`, `v1-5-pruned-emaonly.safetensors`, or diffusers folders from the HuggingFace cache.
+- Git, only for the optional trainers and for `git clone`
 
 ## Install
 
-**Windows (1 click)** – double-click `install.bat` (creates `venv`, installs PyTorch 2.14 with the CUDA build that matches your GPU: cu126 for driver 528+, cu130 for RTX 50-series / driver 580+, CPU otherwise; installs `requirements.txt`; verifies the trainer stack). Re-running upgrades an existing environment. Then `start.bat`. PowerShell users: `.\install.ps1` (`-Torch cu126|cu130|cpu` overrides the detection).
+**Windows** – get the project (`git clone https://github.com/GeekatplayStudio/LoraMaker.git`, or *Code → Download ZIP* and unpack everything), then double-click **`install.bat`**. Start the studio with **`start.bat`**.
 
-**Manual (all platforms)**
+**Linux / macOS** – `./install.sh`, then `./start.sh`.
+
+The installer finds a suitable Python (and offers to install one on Windows when there is none), creates `venv`, installs the PyTorch build that fits your graphics card and driver (`cu130`, `cu126` or `cpu`), installs the packages in `requirements.txt` and checks that everything works, including a computation on the graphics card. You do not install PyTorch or CUDA yourself.
+
+**Run it again whenever something is off.** It is safe to repeat and repairs what it finds: missing or outdated packages, a wrong or damaged PyTorch, an environment that no longer starts. After `git pull`, run it once to pick up new requirements. `install.bat -Recreate` starts over with a fresh `venv`; `install.bat -Torch cu126` (or `cu130`, `cpu`) overrides the detection. Errors end in one line that says what to do, and `install.log` has the details.
+
+**Optional trainers** – each gets its own environment under `external/` and is registered in Settings automatically:
+
+| For | Windows | Linux / macOS |
+| --- | --- | --- |
+| Z-Image, Qwen-Image, Wan 2.1 / 2.2, MiniMax-H3, HunyuanVideo (musubi-tuner) | `install_musubi.bat` | `./install_musubi.sh` |
+| FLUX.1, SD3 (kohya sd-scripts) | `install_kohya.bat` | `./install_kohya.sh` |
+
+They need Git and Python 3.10 – 3.12. musubi-tuner needs bf16/fp16 weights in ComfyUI layout: `diffusion_models/z_image_bf16`, `qwen_image_bf16`, `wan2.1_t2v_1.3B_bf16`, `minimax_h3_fl2va_pruned_int8_convrot` plus their text encoders and VAEs (see [docs/TRAINING.md](docs/TRAINING.md)); fp8_scaled files are skipped. Existing kohya_ss / fluxgym installs can be pointed to from *Settings → kohya sd-scripts directory* + *Python interpreter for kohya*.
+
+Full details, options and a table of error messages: **[docs/INSTALL.md](docs/INSTALL.md)**.
+
+<details><summary>Manual installation</summary>
 
 ```bash
 git clone https://github.com/GeekatplayStudio/LoraMaker.git
 cd LoraMaker
 python -m venv venv
 venv\Scripts\activate            # Linux/macOS: source venv/bin/activate
-pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126   # NVIDIA (cu130 for RTX 50xx); otherwise: pip install torch torchvision
-pip install -r requirements.txt
-python run_app.py                # opens http://127.0.0.1:7860
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu130   # cu126 for older cards or drivers, cpu without NVIDIA; macOS: pip install torch torchvision
+pip freeze | findstr /b torch > torch-pins.txt                                      # Linux/macOS: pip freeze | grep ^torch > torch-pins.txt
+pip install -r requirements.txt -c torch-pins.txt     # the pins keep pip from replacing the CUDA build with the CPU one from PyPI
+python scripts/check_install.py
+python run_app.py                # opens http://127.0.0.1:7860 (or the next free port)
 ```
 
-**Z-Image / Qwen-Image / Wan / MiniMax-H3 / HunyuanVideo training** – `.\install_musubi.ps1` (or `./install_musubi.sh`) clones kohya-ss/musubi-tuner into `external/` with its own virtual environment (Python 3.10-3.12) and registers it in Settings. The trainer needs bf16/fp16 weights in ComfyUI layout: `diffusion_models/z_image_bf16`, `qwen_image_bf16`, `wan2.1_t2v_1.3B_bf16`, `minimax_h3_fl2va_pruned_int8_convrot` plus their text encoders and VAEs (see [docs/TRAINING.md](docs/TRAINING.md)); fp8_scaled files are skipped.
-
-**FLUX.1 / SD3 training (optional)** – `.\install_kohya.ps1` (or `./install_kohya.sh`) clones kohya sd-scripts into `external/` with its own virtual environment and registers it in Settings. Existing kohya_ss / fluxgym installs can be pointed to from *Settings → kohya sd-scripts directory* + *Python interpreter for kohya*.
+</details>
 
 ## First run
 
@@ -101,25 +119,28 @@ LoraMaker/
 │   ├── agents/                    assistant (Ollama LLM), storyboard, style advice, audit
 │   ├── api/                       FastAPI routers
 │   └── static/                    web UI (vanilla JS)
-├── docs/                          PIPELINE.md · TRAINING.md · TESTING.md · TROUBLESHOOTING.md · CODE_AUDIT.md
+├── docs/                          INSTALL.md · PIPELINE.md · TRAINING.md · TESTING.md · TROUBLESHOOTING.md · CODE_AUDIT.md
 ├── projects/                      your projects (git-ignored)
 ├── tests/                         unit + integration suite, mutation runner, opt-in GPU e2e test
 ├── pytest.ini                     markers (e2e) and warning filters
-├── install.bat / install.ps1      1-click environment
-├── install_kohya.ps1 / .sh        optional kohya sd-scripts environment (FLUX.1 / SD3)
-├── install_musubi.ps1 / .sh       optional musubi-tuner environment (Z-Image / Qwen-Image / Wan / MiniMax-H3 / HunyuanVideo)
-├── start.bat / start.ps1          launcher
+├── scripts/                       installer helpers and check_install.py (environment check)
+├── install.bat / .ps1 / .sh       installer: creates, updates and repairs the environment
+├── install_kohya.bat / .ps1 / .sh optional kohya sd-scripts environment (FLUX.1 / SD3)
+├── install_musubi.bat / .ps1 / .sh optional musubi-tuner environment (Z-Image / Qwen-Image / Wan / MiniMax-H3 / HunyuanVideo)
+├── start.bat / .ps1 / .sh         launcher (takes the next free port when 7860 is busy)
+├── verify_training.bat            proves that training works on this machine
 └── run_app.py                     entry point
 ```
 
 ## Documentation
 
+- [docs/INSTALL.md](docs/INSTALL.md) – installing, updating, repairing, error messages
 - [docs/PIPELINE.md](docs/PIPELINE.md) – what each stage does, files written, fitting rules
 - [docs/TRAINING.md](docs/TRAINING.md) – backends, architecture matrix, VRAM guide, hyper-parameters
 - [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) – common errors and fixes
 - [docs/TESTING.md](docs/TESTING.md) – unit, integration, mutation and end-to-end tests
 - [docs/CODE_AUDIT.md](docs/CODE_AUDIT.md) – module-by-module justification and the September 2026 audit findings
-- Interactive API docs: `http://127.0.0.1:7860/docs`
+- Interactive API docs: `http://127.0.0.1:7860/docs` (use the port the studio printed at start)
 
 ## Honesty guarantees
 
@@ -137,7 +158,7 @@ venv\Scripts\python tests\mutation\run_mutations.py         # mutation testing o
 set LORAMAKER_E2E=1 && venv\Scripts\python -m pytest tests\test_e2e_real_training.py -q -s   # real training + inference on your GPU
 ```
 
-Tested stack (September 2026): Python 3.12, torch 2.14.0+cu126, torchvision 0.29, diffusers 0.40, transformers 5.17, peft 0.21, accelerate 1.15, safetensors 0.8, bitsandbytes 0.50, FastAPI 0.141, Pillow 12.3, NumPy 2.5, OpenCV 5.0.
+Tested stack (December 2026): Python 3.12, torch 2.14.1+cu130 on the GPU and 2.16.0 on the CPU, torchvision 0.29, diffusers 0.43, transformers 5.27, peft 0.22, accelerate 1.16, safetensors 0.8, bitsandbytes 0.50 – 0.51, FastAPI 0.143 – 0.168, Pillow 12.3 – 13.0, NumPy 2.5, OpenCV 5.0 – 5.1.
 
 ## License
 

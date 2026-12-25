@@ -81,7 +81,7 @@ class RuntimeService:
                         "scripts": {s.name: True for s in root.glob("*_train_network.py")} | ({"train_network.py": (root / "train_network.py").is_file()})}
             last = probe
         return {"available": False, "root": str(root), "python": py, "reason": (last or {}).get("reason", "No working interpreter."),
-                "hint": "Run install_kohya.ps1 / install_kohya.sh to create a dedicated kohya environment, or set KOHYA_PYTHON in Settings."}
+                "hint": "Run install_kohya.bat / install_kohya.sh to create a dedicated kohya environment, or set KOHYA_PYTHON in Settings."}
 
     @classmethod
     def musubi_status(cls, wait: bool = True) -> Dict[str, Any]:

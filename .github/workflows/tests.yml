@@ -6,19 +6,66 @@ on:
   pull_request:
 
 jobs:
-  pytest:
-    # The app is installed and used on Windows; the suite is only checked there.
+  windows:
+    # The app is installed and used on Windows. Each job starts from a machine that has never
+    # seen the project: install.bat builds the environment, then the suite runs inside it.
+    name: install.bat + tests (Python ${{ matrix.python }})
     runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install (fresh machine)
+        shell: cmd
+        run: install.bat -Torch cpu -NoLaunch < NUL
+      - name: Install again (must be a no-op that still passes)
+        shell: cmd
+        run: install.bat -Torch cpu -NoLaunch < NUL
+      - name: Damage the environment, then repair it
+        shell: cmd
+        run: |
+          venv\Scripts\python -m pip uninstall -y -q peft fastapi
+          venv\Scripts\python -m pip install -q "diffusers==0.32.0"
+          venv\Scripts\python scripts\check_install.py && exit /b 1
+          install.bat -Torch cpu -NoLaunch < NUL
+      - name: Environment uses the requested Python
+        shell: cmd
+        run: venv\Scripts\python -c "import sys; assert '%d.%d' %% sys.version_info[:2] == '${{ matrix.python }}', sys.version"
+      - name: Run tests (includes a real miniature LoRA training on the CPU)
+        shell: cmd
+        run: venv\Scripts\python -m pytest -q
+
+  unix:
+    # install.sh on machines that have never seen the project. The suite itself is Windows-only.
+    name: install.sh (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: pip
-      - name: Install CPU PyTorch
-        run: pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-      - name: Install dependencies
-        run: pip install -r requirements.txt pytest
-      - name: Run tests (includes a real miniature LoRA training on the CPU)
-        run: pytest -q
+      - name: Install (fresh machine)
+        run: ./install.sh
+      - name: Install again
+        run: ./install.sh
+      - name: Damage the environment, then repair it
+        run: |
+          venv/bin/python -m pip uninstall -y -q peft fastapi
+          if venv/bin/python scripts/check_install.py; then exit 1; fi
+          ./install.sh
+      - name: The studio starts and answers
+        run: |
+          ./start.sh --no-browser &
+          for i in $(seq 1 60); do curl -fsS http://127.0.0.1:7860/ >/dev/null 2>&1 && exit 0; sleep 2; done
+          exit 1

@@ -1,0 +1,15 @@
+# Line endings are part of what makes the scripts run:
+#   cmd.exe mis-reads labels in batch files that have Unix line endings,
+#   bash cannot run a script that has Windows line endings.
+# These rules also apply to the ZIP that GitHub builds, whatever the user's git settings are.
+* text=auto
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+*.sh  text eol=lf
+*.py  text
+*.md  text
+*.png binary
+*.jpg binary
+*.ico binary
+*.safetensors binary

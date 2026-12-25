@@ -20,7 +20,7 @@ Quantisation is read from the safetensors header (`quantization` = bf16 / fp16 /
 
 ## musubi-tuner backend (`app/services/musubi_service.py`)
 
-[kohya-ss/musubi-tuner](https://github.com/kohya-ss/musubi-tuner) lives in its own virtual environment (`install_musubi.ps1` / `install_musubi.sh` → `external/musubi-tuner` + `external/musubi_venv`, registered as `MUSUBI_ROOT` / `MUSUBI_PYTHON`). A run is three subprocess steps, each streamed into the training job:
+[kohya-ss/musubi-tuner](https://github.com/kohya-ss/musubi-tuner) lives in its own virtual environment (`install_musubi.bat` / `install_musubi.sh` → `external/musubi-tuner` + `external/musubi_venv`, registered as `MUSUBI_ROOT` / `MUSUBI_PYTHON`). A run is three subprocess steps, each streamed into the training job:
 
 1. `<prefix>_cache_latents.py` – VAE latents for every image (and video clip) into `Training/musubi_cache/<arch>/`.
 2. `<prefix>_cache_text_encoder_outputs.py` – caption embeddings (fp8 text encoder below 16 GB VRAM).
@@ -139,7 +139,7 @@ Used for FLUX.1, SD3 and (optionally) SD1.5/SDXL. Requirements:
 - A checkout of [kohya-ss/sd-scripts](https://github.com/kohya-ss/sd-scripts) (`sd3` branch for FLUX/SD3).
 - A Python interpreter in which `import library.train_util` works (sd-scripts pins its own diffusers/transformers versions, so it must have **its own** virtual environment).
 
-`install_kohya.ps1` (Windows) / `install_kohya.sh` (Linux/macOS) clone the sd3 branch into `external/sd-scripts`, create `external/kohya_venv`, install the pinned requirements and write `KOHYA_ROOT` / `KOHYA_PYTHON` into `user_settings.json`. If you already have kohya_ss / fluxgym installed, point *Settings → kohya sd-scripts directory* and *Python interpreter for kohya* at it; the studio validates the interpreter with a real import before it lists FLUX as trainable.
+`install_kohya.bat` (Windows) / `install_kohya.sh` (Linux/macOS) clone the sd3 branch into `external/sd-scripts`, create `external/kohya_venv`, install the pinned requirements and write `KOHYA_ROOT` / `KOHYA_PYTHON` into `user_settings.json`. If you already have kohya_ss / fluxgym installed, point *Settings → kohya sd-scripts directory* and *Python interpreter for kohya* at it; the studio validates the interpreter with a real import before it lists FLUX as trainable.
 
 Generated command highlights: `--enable_bucket` with the requested resolution, `--sdpa`, `--cache_latents`, `--network_train_unet_only` (unless text-encoder training is on), 8-bit AdamW by default, `--no_half_vae` for SDXL, and for FLUX `--fp8_base`, shift timestep sampling, `--blocks_to_swap` sized to your VRAM, cached text-encoder outputs. The full command is saved in `Training/real_training_command.json`.
 

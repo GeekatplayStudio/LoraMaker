@@ -1,5 +1,28 @@
 # Changelog
 
+## 3.1.1 – installers
+
+### Fixed
+- **The installer replaced the GPU build of PyTorch with the CPU-only one.** `install.bat` and `install.ps1` installed the CUDA build and then ran `pip install --upgrade -r requirements.txt`, which lists `torch` and so fetched the newer CPU-only wheel from PyPI. Training then ran on the CPU. PyTorch is now pinned while the other packages are installed, and the installer checks afterwards that the build did not change.
+- `install.ps1` stopped with an error on every machine without `torchaudio`, which is every new one (Windows PowerShell 5.1 treats pip's "not installed" note as a fatal error).
+- `install.ps1`, `install_kohya.ps1` and `install_musubi.ps1` carried on after a failed `pip` or `git` command and reported success.
+- `install.bat` crashed when `nvidia-smi` was present but could not reach the driver.
+- A `venv` whose Python had been uninstalled, or that was built with an unsupported Python, was reused and failed later with unrelated errors. It is now rebuilt.
+- The optional trainers were always installed with the `cu126` build, which does not run on RTX 50-series cards, and with whatever `python` was first on `PATH`.
+- Shell scripts were stored with whatever line endings the author's git produced; batch files in the GitHub ZIP had Unix line endings. `.gitattributes` now fixes both.
+- A damaged `user_settings.json` made the trainer installers fail at the last step. It is now saved as a backup and replaced.
+
+### Added
+- One installer core for Windows (`scripts/install_common.ps1`) behind `install.bat`, `install_kohya.bat` and `install_musubi.bat`, so a double-click works even where PowerShell scripts are blocked.
+- `install.sh`, `start.sh` and a shared `scripts/install_common.sh` for Linux and macOS.
+- Python discovery through the `py` launcher, `PATH`, the usual install folders and `uv`; the Microsoft Store placeholder, 32-bit and unsupported versions are skipped. On Windows the installer offers to install Python 3.12 with winget when none is found.
+- The PyTorch build is chosen from the card and driver, then proven with a computation on the card; `cu130` falls back to `cu126` when the card cannot use it. A PyTorch of another build, a damaged one and a stale `torchaudio` are replaced.
+- `scripts/check_install.py`: lists every part of the environment and what is wrong with it. Used by the installers and by `start.bat` when the environment does not start.
+- The installer refuses to change an environment that a running studio is using, warns about low disk space, long paths and cloud-synced folders, retries failed downloads once, and writes `install.log`.
+- The studio takes the next free port when 7860 is busy (a port given with `--port` is never changed).
+- `-Update` / `--update` for the trainer installers, `-Recreate` / `--recreate` for all of them.
+- [docs/INSTALL.md](docs/INSTALL.md), and GitHub jobs that run `install.bat` on fresh Windows machines with Python 3.10, 3.12 and 3.13 and `install.sh` on Ubuntu and macOS.
+
 ## 3.1
 
 Two lines of work met here: the model-agnostic v3 rewrite, and a parallel rewrite of the SDXL trainer

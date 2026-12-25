@@ -96,7 +96,7 @@ Thin FastAPI routers; every endpoint delegates to a service and turns `ValueErro
 
 ## Launchers and installers
 
-`install.bat` / `install.ps1` – Python 3.10–3.13 check, venv, pip, CUDA-aware torch (cu126 / cu130 / cpu, `-Torch` override in PowerShell), requirements, verification with exit codes. `install_kohya.ps1` / `.sh` – optional sd-scripts (sd3 branch) in its own venv, registered in `user_settings.json`. `start.bat` / `start.ps1` – activate venv, launch `run_app.py` (browser opens automatically).
+`install.bat` / `install.ps1` / `install.sh` – one installer core (`scripts/install_common.*`): Python discovery, venv creation and repair, PyTorch build chosen from the card and proven on it, requirements with PyTorch pinned, `scripts/check_install.py` as the final proof. `install_kohya.*` / `install_musubi.*` – optional trainers in their own environments, registered in `user_settings.json`. `start.bat` / `start.ps1` / `start.sh` – check the environment, launch `run_app.py` on a free port (browser opens automatically). See [INSTALL.md](INSTALL.md).
 
 ## Removed or deliberately not present
 

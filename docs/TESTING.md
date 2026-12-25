@@ -13,6 +13,14 @@ tests skip when it is offline).
 
 Tests use temporary settings and never read or write the real `user_settings.json`, so several test files can run at the same time in separate terminals. The mutation runner is the exception: it edits source files in place, so run it alone.
 
+## Installers
+
+The GitHub workflow starts from machines that have never seen the project: `install.bat` on Windows
+with Python 3.10, 3.12 and 3.13 (fresh install, second run, repair of a damaged environment, then
+the whole suite inside the environment the installer built) and `install.sh` on Ubuntu and macOS
+(fresh install, second run, repair, studio start). Locally, `venv\Scripts\python scripts\check_install.py`
+checks an existing environment without changing it.
+
 ## Unit and integration suite
 
 `tests/` files and what they pin down:

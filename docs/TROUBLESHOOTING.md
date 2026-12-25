@@ -11,9 +11,9 @@ The studio is testing whether that trainer's Python environment really works, wh
 | Message | Fix |
 | --- | --- |
 | `No … checkpoint found in your model folders` | Settings → add the folder that contains `checkpoints/` (or the file itself in a flat folder). Files are classified by reading the safetensors header, so names do not matter. |
-| `Python packages missing in this environment: peft` | `venv\Scripts\pip install -r requirements.txt` (or rerun `install.bat`). |
-| `kohya sd-scripts root is not configured` | Run `install_kohya.ps1` or set the path in Settings. |
-| `ModuleNotFoundError: No module named 'toml'` (kohya) | The configured interpreter is not the kohya venv. Set *Python interpreter for kohya* to `<kohya>/venv/Scripts/python.exe` or run `install_kohya.ps1`. |
+| `Python packages missing in this environment: peft` | Run `install.bat` again; it installs what is missing. |
+| `kohya sd-scripts root is not configured` | Run `install_kohya.bat` or set the path in Settings. |
+| `ModuleNotFoundError: No module named 'toml'` (kohya) | The configured interpreter is not the kohya venv. Set *Python interpreter for kohya* to `<kohya>/venv/Scripts/python.exe` or run `install_kohya.bat`. |
 | `Missing companion models: clip_l, t5xxl, ae` (FLUX) | Put `clip_l.safetensors` and `t5xxl_fp16.safetensors` (or fp8) in `clip/` or `text_encoders/`, `ae.safetensors` in `vae/` of any configured model folder. |
 | `'x' is a FLUX.1 checkpoint and cannot train a Stable Diffusion XL LoRA` | Pick a base checkpoint that matches the architecture card. |
 
@@ -21,7 +21,7 @@ The studio is testing whether that trainer's Python environment really works, wh
 
 | Message | Fix |
 | --- | --- |
-| `musubi-tuner is not installed at ...` | Run `install_musubi.ps1` (Windows) / `install_musubi.sh`, or point *Settings → musubi-tuner directory* + *Python interpreter* at an existing checkout. Needs Python 3.10-3.12. |
+| `musubi-tuner is not installed at ...` | Run `install_musubi.bat` (Windows) / `./install_musubi.sh`, or point *Settings → musubi-tuner directory* + *Python interpreter* at an existing checkout. Needs Python 3.10-3.12. |
 | `No trainable Qwen-Image weights ... N file(s) skipped: fp8_scaled` | The trainer only loads bf16/fp16 (Qwen-Image also rejects plain fp8). Download the Comfy-Org `*_bf16` file listed in the card description; the fp8 file stays usable for ComfyUI inference. |
 | `Missing companion models: text_encoder` | Put `qwen_3_4b` (Z-Image), `qwen_2.5_vl_7b` (Qwen-Image), `umt5-xxl-enc-bf16` (Wan) or `qwen3vl_32b_minimax_h3_int8_convrot` (MiniMax) in `text_encoders/`; fp8_scaled / nvfp4 text encoders are skipped for training. |
 | `Step 'caching latents' exited ...` | Read the last log lines: usually an image the VAE cannot open or a video clip shorter than `target_frames`. Remove it from `Keyframes_Out` / `Training/clips`. |
@@ -55,9 +55,13 @@ The studio is testing whether that trainer's Python environment really works, wh
 
 ## Installation
 
-- **`install.bat` / `install.ps1` chose the wrong PyTorch build**: run `.\install.ps1 -Torch cu126` (driver 528+, up to RTX 40xx), `-Torch cu130` (RTX 50xx, driver 580+) or `-Torch cpu`.
-- **`OSError: Could not load this library: ...torchaudio...`** after an upgrade: a stale torchaudio; `venv\Scripts\pip uninstall -y torchaudio` (the installers do this automatically).
-- **`prodigyopt unavailable`**: `venv\Scripts\pip install prodigyopt`; until then the Prodigy option falls back to AdamW with a warning in the trainer log.
+Run `install.bat` (Linux / macOS: `./install.sh`) again: it repairs missing or outdated packages, a wrong or damaged PyTorch and an environment that no longer starts. `venv\Scripts\python scripts\check_install.py` shows what is wrong without changing anything. The full table of installer messages is in [INSTALL.md](INSTALL.md#when-something-goes-wrong).
+
+- **The installer chose the wrong PyTorch build**: `install.bat -Torch cu126` (older cards or drivers), `-Torch cu130` (RTX 50-series; RTX 20-series and newer with driver 580+) or `-Torch cpu`.
+- **Training suddenly runs on the CPU after installing a package by hand**: `pip install` replaced the CUDA build of PyTorch with the CPU one from PyPI. Run `install.bat`; it puts the right build back.
+- **`OSError: Could not load this library: ...torchaudio...`** after an upgrade: a stale torchaudio. Run `install.bat` (it removes it), or `venv\Scripts\pip uninstall -y torchaudio`.
+- **`running scripts is disabled on this system`**: use the `.bat` files, or `powershell -ExecutionPolicy Bypass -File install.ps1`.
+- **`Port 7860 is in use by another program; using 7861 instead`**: not an error; another program (often a ComfyUI front end, A1111 or Forge) has the port. Open the address the studio prints.
 
 ## Storage & paths
 
