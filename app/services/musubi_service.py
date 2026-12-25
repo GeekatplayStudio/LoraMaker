@@ -25,6 +25,7 @@ from typing import Any, Dict, List, Optional
 
 from app.core.architectures import get_architecture
 from app.services.env_probe import EnvProbe
+from app.services.training_presets import run_length_flag
 
 VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}
 # Image training resolution ([W, H]) per musubi prefix/task; buckets keep the aspect ratio inside this area.
@@ -196,12 +197,10 @@ class MusubiService:
                  f"--optimizer_type={opt}", f"--learning_rate={cfg['learning_rate']}", f"--lr_scheduler={cfg['lr_scheduler']}", f"--lr_warmup_steps={cfg['lr_warmup_steps']}",
                  f"--gradient_accumulation_steps={cfg['gradient_accumulation']}", "--max_data_loader_n_workers=2", "--persistent_data_loader_workers",
                  f"--network_module={m['network_module']}", f"--network_dim={cfg['lora_rank']}", f"--network_alpha={cfg['lora_alpha']}",
-                 f"--max_train_epochs={cfg['epochs']}", f"--seed={cfg['seed']}", f"--output_dir={output_dir}", f"--output_name={output_name}",
+                 run_length_flag(cfg), f"--seed={cfg['seed']}", f"--output_dir={output_dir}", f"--output_name={output_name}",
                  f"--metadata_arch={spec['output_arch_tag']}", f"--metadata_title={output_name}", "--save_precision=bf16"]
         if cfg.get("gradient_checkpointing", True):
             train.append("--gradient_checkpointing")
-        if cfg.get("max_train_steps"):
-            train.append(f"--max_train_steps={cfg['max_train_steps']}")
         if cfg.get("save_every_n_epochs"):
             train.append(f"--save_every_n_epochs={cfg['save_every_n_epochs']}")
         if cfg.get("network_dropout"):

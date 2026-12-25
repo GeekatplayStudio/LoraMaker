@@ -9,7 +9,7 @@ from safetensors.torch import save_file
 from app.core.architectures import ARCHITECTURES
 from app.main import app
 from app.services.hardware_service import HardwareService
-from app.services.training_presets import MAX_REPEATS, PRESETS, list_presets, resolve_preset
+from app.services.training_presets import MAX_REPEATS, PRESETS, list_presets, resolve_preset, run_length_flag
 from app.services.training_service import TrainingService
 
 
@@ -66,6 +66,18 @@ def test_presets_endpoint_returns_a_plan_for_each_preset(temp_project_dir):
     assert res.status_code == 200
     items = res.json()["presets"]
     assert [i["id"] for i in items] == list(PRESETS) and all(i["plan"]["max_train_steps"] == i["steps"] for i in items)
+
+
+@pytest.mark.parametrize("cap,clips,expected", [
+    (0, 0, "--max_train_epochs=3"),    # no cap
+    (8, 0, "--max_train_steps=8"),     # 4 images x 1 repeat x 3 epochs = 12 steps, capped
+    (50, 0, "--max_train_epochs=3"),   # the cap is a maximum, not a target
+    (15, 2, "--max_train_steps=15"),   # two video clips make it 18 steps
+])
+def test_external_trainers_get_only_the_shorter_run_length(cap, clips, expected):
+    """sd-scripts and musubi-tuner ignore the step cap when an epoch count is passed as well."""
+    cfg = {"epochs": 3, "repeats": 1, "batch_size": 1, "gradient_accumulation": 1, "dataset_images": 4, "musubi_video_clips": clips, "max_train_steps": cap}
+    assert run_length_flag(cfg) == expected
 
 
 def _adapter(path, up):

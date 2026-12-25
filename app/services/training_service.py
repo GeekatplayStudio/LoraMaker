@@ -305,6 +305,7 @@ class TrainingService:
 
         # kohya sd-scripts
         from app.services.hardware_service import HardwareService
+        from app.services.training_presets import run_length_flag
 
         hw = HardwareService.get_hardware_profile()
         mp = cfg["mixed_precision"]
@@ -323,7 +324,7 @@ class TrainingService:
             f"--network_dim={cfg['lora_rank']}", f"--network_alpha={cfg['lora_alpha']}", f"--network_module={spec['kohya_network_module']}",
             f"--learning_rate={cfg['learning_rate']}", f"--optimizer_type={opt}", f"--lr_scheduler={cfg['lr_scheduler']}", f"--lr_warmup_steps={cfg['lr_warmup_steps']}",
             f"--mixed_precision={mp}", f"--save_precision={mp if mp != 'no' else 'fp16'}", "--save_model_as=safetensors",
-            f"--max_train_epochs={cfg['epochs']}", f"--train_batch_size={cfg['batch_size']}", f"--gradient_accumulation_steps={cfg['gradient_accumulation']}",
+            run_length_flag(cfg), f"--train_batch_size={cfg['batch_size']}", f"--gradient_accumulation_steps={cfg['gradient_accumulation']}",
             "--max_data_loader_n_workers=0", f"--seed={cfg['seed']}", "--sdpa", "--cache_latents",
             f"--noise_offset={cfg['noise_offset']}", f"--min_snr_gamma={cfg['min_snr_gamma']}", f"--caption_dropout_rate={cfg['caption_dropout']}",
         ]
@@ -337,8 +338,6 @@ class TrainingService:
             cmd.append("--flip_aug")
         if cfg["save_every_n_epochs"]:
             cmd.append(f"--save_every_n_epochs={cfg['save_every_n_epochs']}")
-        if cfg["max_train_steps"]:
-            cmd.append(f"--max_train_steps={cfg['max_train_steps']}")
         if cfg.get("vae_path"):
             cmd.append(f"--vae={cfg['vae_path']}")
         fam = spec["family"]

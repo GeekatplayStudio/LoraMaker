@@ -27,6 +27,18 @@ PRESETS: Dict[str, Dict[str, Any]] = {
 }
 
 
+def run_length_flag(cfg: Dict[str, Any]) -> str:
+    """The one flag that sets how long sd-scripts and musubi-tuner train.
+
+    Both ignore ``--max_train_steps`` as soon as ``--max_train_epochs`` is present, so only the shorter of the two is passed."""
+    cap, epochs = cfg.get("max_train_steps") or 0, cfg["epochs"]
+    items = ((cfg.get("dataset_images") or 0) + (cfg.get("musubi_video_clips") or 0)) * (cfg.get("repeats") or 1)
+    per_step = max(1, cfg["batch_size"]) * max(1, cfg["gradient_accumulation"])
+    if cap and (not items or cap < math.ceil(items / per_step) * epochs):
+        return f"--max_train_steps={cap}"
+    return f"--max_train_epochs={epochs}"
+
+
 def list_presets() -> List[Dict[str, Any]]:
     return [{"id": pid, "name": p["name"], "description": p["description"], "steps": p["steps"]} for pid, p in PRESETS.items()]
 

@@ -19,6 +19,7 @@ that had been published on `main`. v3.1 keeps the v3 code and takes over what on
 
 ### Fixed
 - An adapter whose weights never moved from zero, or that contains NaN, is no longer accepted as trained.
+- `Max steps` was ignored by kohya sd-scripts and musubi-tuner, because the epoch count was passed as well.
 - Wan models were sent to training at 1024 px because the resolution list had no 480 or 720.
 - Stop ends the whole trainer process tree.
 - Ollama on `localhost` answered two seconds late on Windows.

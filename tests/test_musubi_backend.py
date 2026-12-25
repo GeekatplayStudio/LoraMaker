@@ -67,7 +67,7 @@ def test_zimage_steps_have_cache_cache_train_order(tmp_path):
     assert "zimage_cache_text_encoder_outputs.py" in te and "--text_encoder=" in te and "--fp8_llm" not in te
     assert "accelerate.commands.launch" in tr and "zimage_train_network.py" in tr
     assert "--network_module=networks.lora_zimage" in tr and "--discrete_flow_shift=2.0" in tr and "--timestep_sampling=shift" in tr
-    assert "--metadata_arch=z-image/lora" in tr and "--max_train_steps=25" in tr and "--network_dim=16" in tr
+    assert "--metadata_arch=z-image/lora" in tr and "--max_train_steps=25" in tr and "--max_train_epochs" not in tr and "--network_dim=16" in tr
     assert "--optimizer_type=adamw8bit" in tr  # explicit name, never the studio's "auto"
     auto = MusubiService.build_steps("/musubi", "py", spec, Path("/m/z.safetensors"), _comps(vae="/v", text_encoder="/t"), ds, tmp_path / "out", "lora", _cfg(optimizer="auto"), {"total_vram_gb": 0, "cuda_available": False})
     assert "--optimizer_type=adamw" in " ".join(auto[2]["command"]) and "--optimizer_type=auto" not in " ".join(auto[2]["command"])

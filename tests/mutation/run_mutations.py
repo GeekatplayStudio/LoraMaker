@@ -39,6 +39,10 @@ class Mutant:
 
 
 MUTANTS: List[Mutant] = [
+    Mutant("train-step-cap", "app/services/training_presets.py",
+           "if cap and (not items or", "if False and (not items or",
+           ["tests/test_training_presets.py::test_external_trainers_get_only_the_shorter_run_length"],
+           "a step cap must reach kohya and musubi, which let an epoch count override it"),
     Mutant("train-untrained-adapter", "app/services/training_service.py",
            "if trained < max(1, len(ups) // 2):", "if False:",
            ["tests/test_training_presets.py::test_an_untrained_adapter_is_rejected"],
