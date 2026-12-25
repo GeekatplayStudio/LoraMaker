@@ -23,7 +23,7 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Install (fresh machine)
         shell: cmd
-        run: install.bat -Torch cpu -NoLaunch < NUL
+        run: install.bat -Torch cpu -NoLaunch -Python "%pythonLocation%\python.exe" < NUL
       - name: Install again (must be a no-op that still passes)
         shell: cmd
         run: install.bat -Torch cpu -NoLaunch < NUL
@@ -36,7 +36,7 @@ jobs:
           install.bat -Torch cpu -NoLaunch < NUL
       - name: Environment uses the requested Python
         shell: cmd
-        run: venv\Scripts\python -c "import sys; assert '%d.%d' %% sys.version_info[:2] == '${{ matrix.python }}', sys.version"
+        run: venv\Scripts\python -c "import sys; print(sys.version); sys.exit(0 if sys.version.startswith('${{ matrix.python }}.') else 1)"
       - name: Run tests (includes a real miniature LoRA training on the CPU)
         shell: cmd
         run: venv\Scripts\python -m pytest -q
