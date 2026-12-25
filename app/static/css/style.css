@@ -1485,3 +1485,10 @@ code, pre, .mono {
 /* Grid/flex children may shrink below their content width (prevents select overflow in narrow panels) */
 .scrubber-grid > *, .training-grid > *, .eval-two-col > *, .supervisor-layout > * { min-width: 0; }
 .cut-action-panel > div, .cut-action-panel select { min-width: 0; }
+
+/* training view switch */
+.viz-modes { display: inline-flex; gap: 4px; }
+.viz-modes button { background: rgba(255,255,255,0.05); border: 1px solid var(--border-color); color: var(--text-dim); border-radius: 4px; padding: 3px 9px; font-size: 0.72rem; cursor: pointer; }
+.viz-modes button.active { color: #fde68a; border-color: var(--amber-primary); background: rgba(245,158,11,0.15); }
+.viz-modes button:disabled { opacity: 0.4; cursor: not-allowed; }
+.viz-modes button:focus-visible { outline: 2px solid var(--cyan-accent); outline-offset: 1px; }

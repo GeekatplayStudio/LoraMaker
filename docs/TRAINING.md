@@ -93,6 +93,17 @@ RTX 3090 · torch 2.14.0+cu126 · diffusers 0.40 · peft 0.21 · bitsandbytes 0.
 | Same-seed comparison (identity prompt) | strength 0.5 → 15.7 % mean pixel difference, strength 1.0 → 19.7 % ("changes the image strongly"); visually the base model draws a generic robot, the LoRA draws the dataset's character |
 | Leak check (no trigger, strength 1.0) | 16.9 % difference: with 300 steps and style words in every caption, some style leaks without the trigger. Longer runs with caption dropout or more varied captions reduce this. |
 
+Gradient checkpointing halves the memory and costs time. Measured on SDXL at 1024 px, rank 16, batch 1 (RTX 3090, 24 steps, same seed):
+
+| Gradient checkpointing | Time per step | Peak VRAM | Loss on the fixed batch after training |
+| --- | --- | --- | --- |
+| on | 0.82 s | 6.8 GB | 0.07693 |
+| off | 0.57 s | 14.1 GB | 0.07693 |
+
+The auto-tuned default switches it off only when that much memory is free at that moment. `channels_last` was measured too and made no difference (0.59 s both ways), so it is not used.
+
+Each step line also carries the mean noise level (`t=`) and the gradient size before clipping (`gn=`), and `LAYERS {json}` lines report the size of the weight change per block. The 3D views on the training page are drawn from these.
+
 VRAM guide (built-in, gradient checkpointing on, batch 1):
 
 | Model / resolution | 8-bit AdamW | AdamW |

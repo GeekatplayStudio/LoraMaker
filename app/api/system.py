@@ -109,7 +109,7 @@ GENERAL_PRESETS = [
 ]
 
 @router.get("/hardware")
-async def get_hardware():
+def get_hardware():
     """Get dynamic hardware profile, GPU VRAM tier, and adaptive scaling recommendations."""
     return HardwareService.get_hardware_profile()
 
@@ -119,7 +119,7 @@ async def get_presets():
     return {"presets": GENERAL_PRESETS}
 
 @router.get("/info")
-async def get_studio_info():
+def get_studio_info():
     """Get Geekatplay Studio branding, metadata, and repository links."""
     return {
         "app_name": settings.APP_NAME,

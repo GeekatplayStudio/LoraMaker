@@ -17,6 +17,7 @@ LoRA output uses kohya ``lora_unet_*.lora_down/lora_up/alpha`` keys plus ``ss_*`
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import shutil
@@ -100,7 +101,17 @@ class MusubiService:
         p = Path(project_dir)
         cache_root = p / "Training" / "musubi_cache" / spec["id"]
         img_cache = cache_root / "images"
+        # the cache scripts skip files that exist, so a changed caption or image would silently train on the old one
+        digest = hashlib.sha1()
+        for f in sorted(x for d in (image_dir, clips_dir) if d and Path(d).exists() for x in Path(d).rglob("*") if x.is_file()):
+            digest.update(f.name.encode("utf-8", "replace"))
+            digest.update(f.read_bytes() if f.stat().st_size < 64 * 1024 ** 2 else f"{f.stat().st_size}:{f.stat().st_mtime_ns}".encode())
+        digest.update(json.dumps([resolution, target_frames, spec["id"]]).encode())
+        stamp = cache_root / "dataset.sha1"
+        if cache_root.exists() and (not stamp.exists() or stamp.read_text(encoding="utf-8").strip() != digest.hexdigest()):
+            shutil.rmtree(cache_root, ignore_errors=True)
         img_cache.mkdir(parents=True, exist_ok=True)
+        stamp.write_text(digest.hexdigest(), encoding="utf-8")
         res = cls.image_resolution(spec, resolution)
         one_frame = bool(spec["musubi"].get("one_frame_images"))
 
@@ -157,6 +168,7 @@ class MusubiService:
         m = spec["musubi"]
         prefix = m["prefix"]
         toml = str(dataset["toml"])
+        cache_prefix = "" if prefix == "hv" else f"{prefix}_"  # HunyuanVideo's cache scripts carry no prefix upstream
         vram = float(hw.get("total_vram_gb") or 0)
         one_frame = ["--one_frame"] if dataset.get("one_frame") else []
         task = [f"--task={m['task']}"] if m.get("task") else []
@@ -164,16 +176,16 @@ class MusubiService:
         low_vram_te = vram and vram < 16
 
         # 1. latents
-        cache_lat = [python, cls._script(root, f"{prefix}_cache_latents.py"), f"--dataset_config={toml}", "--skip_existing"]
+        cache_lat = [python, cls._script(root, f"{cache_prefix}cache_latents.py"), f"--dataset_config={toml}", "--skip_existing"]
         if prefix == "minimax_h3":
             cache_lat += [f"--video_vae={comps['video_vae']}", f"--audio_vae={comps['audio_vae']}", "--cache_seed=42", *task, *one_frame]
         else:
             cache_lat += [f"--vae={comps['vae']}", *version]
-        if prefix == "wan":
-            cache_lat.append("--vae_cache_cpu")
+        if prefix == "wan" and vram < 16:
+            cache_lat.append("--vae_cache_cpu")  # saves graphics memory, slower
 
         # 2. text encoder outputs
-        cache_te = [python, cls._script(root, f"{prefix}_cache_text_encoder_outputs.py"), f"--dataset_config={toml}", "--skip_existing"]
+        cache_te = [python, cls._script(root, f"{cache_prefix}cache_text_encoder_outputs.py"), f"--dataset_config={toml}", "--skip_existing"]
         te_flag = m.get("cache_te_flag", "--text_encoder")
         uncond_cache = None
         if prefix == "minimax_h3":
@@ -200,29 +212,29 @@ class MusubiService:
                  f"--network_module={m['network_module']}", f"--network_dim={cfg['lora_rank']}", f"--network_alpha={cfg['lora_alpha']}",
                  run_length_flag(cfg), f"--seed={cfg['seed']}", f"--output_dir={output_dir}", f"--output_name={output_name}",
                  f"--metadata_arch={spec['output_arch_tag']}", f"--metadata_title={output_name}", "--save_precision=bf16"]
-        if cfg.get("gradient_checkpointing", True) or prefix == "minimax_h3":  # H3 does not fit without it, and its offloader requires it
-            train.append("--gradient_checkpointing")
         if cfg.get("save_every_n_epochs"):
             train.append(f"--save_every_n_epochs={cfg['save_every_n_epochs']}")
         if cfg.get("network_dropout"):
             train.append(f"--network_dropout={cfg['network_dropout']}")
         if m.get("timestep_boundary") and "dit_high_noise" in comps:
             train.append(f"--timestep_boundary={m['timestep_boundary']}")
-            if m.get("offload_inactive_dit"):
-                train.append("--offload_inactive_dit")
         # memory: fp8 base + block swap sized to the card
         blocks = cls.swap_for(spec, hw)
+        if m.get("timestep_boundary") and "dit_high_noise" in comps and m.get("offload_inactive_dit") and not blocks:
+            train.append("--offload_inactive_dit")  # the trainer refuses this together with block swap
+        if cfg.get("gradient_checkpointing", True) or prefix == "minimax_h3" or blocks:  # H3 does not fit without it; the fast offloader requires it
+            train.append("--gradient_checkpointing")
         if prefix in ("zimage", "qwen_image") and (m.get("fp8_base") or vram < 40):
             train += ["--fp8_base", "--fp8_scaled"]
         elif prefix in ("wan", "hv") and (m.get("fp8_base") or vram < 24):
-            train.append("--fp8_base")
+            train += ["--fp8_base"] + (["--fp8_scaled"] if prefix == "wan" else [])  # upstream: scaled fp8 keeps more quality; HunyuanVideo has no such option
         if blocks:
-            train.append(f"--blocks_to_swap={blocks}")
+            # one-way streaming of swapped blocks: upstream measures about 25 % faster for LoRA training, same result
+            train += [f"--blocks_to_swap={blocks}", "--block_swap_h2d_only"]
         if prefix == "minimax_h3":
             train += one_frame  # --task is already part of the model flags
-            if blocks:
-                # the guidance loss runs a second forward pass, after which the default offloader leaves block 0 on the CPU and the run aborts
-                train.append("--block_swap_h2d_only")
+            if not dataset.get("videos"):
+                train.append("--video_only")  # images carry no sound; upstream recommends saying so
             if m.get("guidance_loss") and uncond_cache:
                 train += ["--h3_guidance_loss_scale=4.0", "--h3_guidance_loss_sigma_min=0.15", f"--h3_guidance_loss_uncond_cache={uncond_cache}"]
         steps = [{"name": "caching latents", "command": cache_lat}, {"name": "caching text encoder", "command": cache_te}, {"name": "training", "command": train}]

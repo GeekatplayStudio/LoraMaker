@@ -38,7 +38,7 @@ ENGINE_KOHYA = "Kohya sd-scripts"
 ENGINE_MUSUBI = "musubi-tuner"
 EXECUTING_BACKENDS = ("builtin", "kohya", "musubi")
 # metadata fragments accepted per family when verifying a trainer's output
-FAMILY_ARCH_EXPECT = {"sdxl": ("xl",), "sd15": ("stable-diffusion-v1", "sd_v1"), "sd2": ("v2", "sd_v2"), "flux": ("flux",), "sd3": ("sd3", "v3"),
+FAMILY_ARCH_EXPECT = {"sdxl": ("xl",), "sd15": ("stable-diffusion-v1", "sd_v1"), "sd2": ("v2", "sd_v2"), "flux": ("flux",), "sd3": ("sd3", "v3", "stable-diffusion-3"),
                       "zimage": ("z-image",), "qwen_image": ("qwen-image",), "wan": ("wan",), "minimax_h3": ("minimax",), "hunyuan_video": ("hunyuan",)}
 
 
@@ -344,11 +344,13 @@ class TrainingService:
         if fam == "flux":
             comps = backend["components"]
             cmd += [f"--clip_l={comps['clip_l']}", f"--t5xxl={comps['t5xxl']}", f"--ae={comps['ae']}",
-                    "--cache_text_encoder_outputs", "--cache_text_encoder_outputs_to_disk", "--cache_latents_to_disk", "--apply_t5_attn_mask",
+                    "--cache_text_encoder_outputs", "--cache_text_encoder_outputs_to_disk", "--cache_latents_to_disk",
                     "--timestep_sampling=shift", "--discrete_flow_shift=3.1582", "--model_prediction_type=raw", "--guidance_scale=1.0", "--loss_type=l2", "--fp8_base"]
             vram = hw.get("total_vram_gb", 0)
             if vram and vram < 23:
                 cmd.append(f"--blocks_to_swap={18 if vram >= 16 else 28}")
+                if cfg["gradient_checkpointing"]:
+                    cmd.append("--block_swap_h2d_only")  # faster one-way block streaming; needs gradient checkpointing
             else:
                 cmd.append("--highvram")
         elif fam == "sd3":
@@ -490,6 +492,10 @@ class TrainingService:
         with cls._start_lock:
             if key in cls._preparing or (cls._active_jobs.get(key) or {}).get("status") == "running":
                 raise ValueError("A training run is already in progress for this project. Stop it first.")
+            if kwargs.get("execution_mode", "real_gpu") == "real_gpu":
+                busy = [k for k, j in cls._active_jobs.items() if k != key and j.get("status") == "running" and j.get("execution_mode") == "real_gpu"]
+                if busy or cls._preparing:
+                    raise ValueError(f"Another project is training ({Path(busy[0]).name if busy else 'starting'}). One run at a time shares the graphics card; stop it or wait.")
             cls._preparing.add(key)
         try:
             return cls._start(project_dir, *args, **kwargs)
@@ -509,6 +515,13 @@ class TrainingService:
             raise ValueError("execution_mode must be 'real_gpu', 'validate_only' or 'dry_run' (alias of validate_only)")
         if min(lora_rank, lora_alpha, epochs, repeats, batch_size) < 1 or learning_rate <= 0:
             raise ValueError("training parameters must be positive")
+        if execution_mode == "real_gpu":
+            try:  # a test image rendered earlier keeps its model on the graphics card
+                from app.services.evaluation_service import EvaluationService
+
+                EvaluationService.unload_pipeline()
+            except Exception:
+                pass
         p = Path(project_dir).resolve()
         if not p.exists():
             raise ValueError(f"Project directory '{project_dir}' does not exist. Select an existing project or create a new one.")
@@ -614,8 +627,25 @@ class TrainingService:
     def _stream(pipe):
         """Yield stdout lines split on both \\n and \\r so tqdm progress bars arrive as lines."""
         buf = ""
+        raw = getattr(pipe, "buffer", None)
+        if raw is not None and hasattr(raw, "read1"):
+            # read(n) on a text pipe waits until n characters arrived, so a trainer printing one short line per step showed up in bursts
+            import codecs
+            dec = codecs.getincrementaldecoder("utf-8")(errors="replace")
+
+            def read() -> str:
+                while True:
+                    data = raw.read1(8192)
+                    if not data:
+                        return dec.decode(b"", final=True)
+                    text = dec.decode(data)
+                    if text:
+                        return text
+        else:
+            def read() -> str:
+                return pipe.read(256)
         while True:
-            chunk = pipe.read(256)
+            chunk = read()
             if not chunk:
                 if buf.strip():
                     yield buf.strip()
@@ -642,6 +672,7 @@ class TrainingService:
             step_re = re.compile(r"(\d+)/(\d+).*?(?:avr_loss|loss)[=:\s]+([0-9.]+)", re.I)
             plan_re = re.compile(r"PLAN total_steps=(\d+)")
             cache_re = re.compile(r"CACHE (\d+)/(\d+)")
+            extra_re = {"lr": re.compile(r"\blr=([0-9.e+-]+)"), "t": re.compile(r"\bt=([0-9.]+)"), "gn": re.compile(r"\bgn=([0-9.e+-]+)")}
             train_started = started
 
             for idx, step in enumerate(steps):
@@ -668,6 +699,17 @@ class TrainingService:
                         except Exception:
                             pass
                         continue
+                    if line.startswith("LAYERS "):  # how far each part of the network has moved, from the built-in trainer
+                        try:
+                            snap = json.loads(line[len("LAYERS "):])
+                            if snap.get("names"):
+                                job["layer_names"] = snap["names"]
+                            job.setdefault("layer_history", []).append({"step": int(snap["step"]), "norms": snap["norms"]})
+                            if len(job["layer_history"]) > 240:
+                                job["layer_history"] = job["layer_history"][::2]
+                        except Exception:
+                            pass
+                        continue
                     if is_train:
                         m_plan = plan_re.search(line)
                         if m_plan:
@@ -677,10 +719,21 @@ class TrainingService:
                             job["phase"] = "caching latents"
                         m = step_re.search(line)
                         if m and "CACHE" not in line:
-                            st_, total, loss = int(m.group(1)), int(m.group(2)), float(m.group(3))
+                            try:
+                                st_, total, loss = int(m.group(1)), int(m.group(2)), float(m.group(3))
+                            except ValueError:  # "loss=..." in a progress bar is not a number
+                                total = 0
                             if total > 0:
                                 job.update({"current_step": st_, "total_steps": total, "current_loss": loss, "progress_percent": round(100 * st_ / max(total, 1), 1), "phase": "training"})
-                                job["loss_history"].append({"step": st_, "loss": loss})
+                                point = {"step": st_, "loss": loss}
+                                for name, rx in extra_re.items():  # the built-in trainer also reports learning rate, noise level and gradient size
+                                    mx = rx.search(line)
+                                    if mx:
+                                        try:
+                                            point[name] = float(mx.group(1))
+                                        except ValueError:
+                                            pass
+                                job["loss_history"].append(point)
                                 if len(job["loss_history"]) > 5000:
                                     job["loss_history"] = job["loss_history"][::2]
                                 if st_ > 0:
@@ -698,6 +751,8 @@ class TrainingService:
             if job.get("status") == "stopped":
                 return
             proc_returncode = 0
+            if target.exists() and target.stat().st_mtime < started - 5:
+                raise RuntimeError(f"The trainer finished without writing {target.name}; the file there is from an earlier run.")
             verification = cls.verify_artifact(target, base_model)
             history = (result_summary or {}).get("loss_history") or job["loss_history"]
             metrics = {
@@ -760,6 +815,9 @@ class TrainingService:
             if job.get("status") == "stopped":
                 return
             logger.exception("LoRA training failed")
+            live = cls._active_procs.get(key)
+            if live is not None and live.poll() is None:  # never leave a trainer holding the graphics card after we stopped listening
+                cls._kill_process_tree(live)
             job.update({"status": "failed", "error": str(exc), "phase": "failed"})
             job["log"].append(f"Training failed: {exc}")
             try:
@@ -782,7 +840,9 @@ class TrainingService:
             return {"status": "idle", "progress_percent": 0.0, "current_step": 0, "total_steps": 0, "current_loss": None, "loss_history": [], "log": [], "phase": "idle"}
         out = dict(job)
         out["telemetry_verified"] = job.get("backend") in EXECUTING_BACKENDS
-        out["loss_history"] = job["loss_history"][-600:]
+        hist = job["loss_history"]
+        out["loss_history"] = hist if len(hist) <= 1500 else hist[::len(hist) // 1500 + 1][-1499:] + hist[-1:]
+        out["layer_history"] = job.get("layer_history", [])[-120:]
         return out
 
     @staticmethod

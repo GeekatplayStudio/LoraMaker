@@ -92,13 +92,13 @@ def test_wan_steps_use_task_t5_and_dual_dit(tmp_path):
     small = get_architecture("wan-2.1-t2v-1.3b")
     steps = MusubiService.build_steps("/musubi", "py", small, Path("/m/wan2.1_t2v_1.3B_bf16.safetensors"), _comps(vae="/m/wan_2.1_vae.safetensors", t5="/m/umt5.safetensors"), ds, tmp_path, "lora", _cfg(), HW24)
     lat, te, tr = (" ".join(s["command"]) for s in steps)
-    assert "wan_cache_latents.py" in lat and "--vae_cache_cpu" in lat
+    assert "wan_cache_latents.py" in lat
     assert "wan_cache_text_encoder_outputs.py" in te and "--t5=" in te
     assert "--task=t2v-1.3B" in tr and "--t5=" in tr and "--network_module=networks.lora_wan" in tr and "--dit_high_noise" not in tr and "--blocks_to_swap" not in tr
     dual = get_architecture("wan-2.2-t2v-a14b")
     steps2 = MusubiService.build_steps("/musubi", "py", dual, Path("/m/low.safetensors"), _comps(vae="/v", t5="/t", dit_high_noise="/m/high.safetensors"), ds, tmp_path, "lora", _cfg(), HW24)
     tr2 = " ".join(steps2[2]["command"])
-    assert "--task=t2v-A14B" in tr2 and "--dit_high_noise=" in tr2 and "--timestep_boundary=0.875" in tr2 and "--offload_inactive_dit" in tr2 and "--fp8_base" in tr2 and "--blocks_to_swap=20" in tr2
+    assert "--task=t2v-A14B" in tr2 and "--dit_high_noise=" in tr2 and "--timestep_boundary=0.875" in tr2 and "--offload_inactive_dit" not in tr2 and "--fp8_base --fp8_scaled" in tr2 and "--blocks_to_swap=20 --block_swap_h2d_only" in tr2 and "--gradient_checkpointing" in tr2
 
 
 def test_minimax_steps_one_frame_guidance_loss(tmp_path):

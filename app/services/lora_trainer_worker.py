@@ -8,7 +8,7 @@ Kohya/ComfyUI/A1111-compatible ``.safetensors`` adapter.
 
 Telemetry is printed to stdout, one line per optimizer step::
 
-    {step}/{total} loss=0.1234 avr_loss=0.1200 lr=1.00e-04 epoch=1/5
+    {step}/{total} loss=0.1234 avr_loss=0.1200 lr=1.00e-04 t=512 gn=0.0312 epoch=1/5
 
 and a final machine-readable summary line::
 
@@ -418,7 +418,7 @@ def main() -> None:
     # ---------------------------------------------------------------- optimizer
     opt_name = args.optimizer_type.lower()
     if opt_name == "auto":
-        opt_name = "adamw8bit" if device.type == "cuda" else "adamw"
+        opt_name = "adamw"  # a LoRA has few weights, so 8-bit optimizer state saves almost nothing
     optimizer = None
     if opt_name == "adamw8bit":
         try:
@@ -439,7 +439,10 @@ def main() -> None:
             logger.warning("prodigyopt unavailable (%s); using torch AdamW.", exc)
             opt_name = "adamw"
     if optimizer is None:
-        optimizer = torch.optim.AdamW(param_groups, weight_decay=args.weight_decay)
+        try:
+            optimizer = torch.optim.AdamW(param_groups, weight_decay=args.weight_decay, fused=device.type == "cuda")
+        except Exception:
+            optimizer = torch.optim.AdamW(param_groups, weight_decay=args.weight_decay)
     logger.info("Optimizer: %s | LR %.2e | scheduler %s", opt_name, args.learning_rate, args.lr_scheduler)
 
     # ---------------------------------------------------------------- schedule
@@ -554,6 +557,37 @@ def main() -> None:
     if args.train_text_encoder:
         for te in text_encoders:
             te.train()
+    # How far each part of the network has moved: size of the weight change B·A per block, reported while training.
+    lora_pairs: Dict[str, Dict[str, Any]] = {}
+    for pname, param in unet.named_parameters():
+        for kind in ("lora_A", "lora_B"):
+            if f".{kind}." in pname and param.requires_grad:
+                lora_pairs.setdefault(pname.split(f".{kind}.")[0], {})[kind] = param
+    layer_groups: Dict[str, List[Dict[str, Any]]] = {}
+    for mod, pair in lora_pairs.items():
+        if len(pair) == 2:
+            parts = mod.split(".")
+            block = "mid" if parts[0] == "mid_block" else f"{parts[0].replace('_blocks', '')}{parts[1]}" if len(parts) > 1 else parts[0]
+            role = "self-attn" if ".attn1." in mod else "cross-attn" if ".attn2." in mod else "feed-forward" if ".ff." in mod else "proj"
+            layer_groups.setdefault(f"{block} {role}", []).append(pair)
+    order = {"down": 0, "mid": 1, "up": 2}
+    layer_names = sorted(layer_groups, key=lambda n: (order.get(n.rstrip("0123456789 ").split(" ")[0].rstrip("0123456789"), 3), n.split(" ")[0], ["self-attn", "cross-attn", "feed-forward", "proj"].index(n.split(" ", 1)[1])))
+    lora_scale = float(args.network_alpha) / max(1, args.network_dim)
+    layers_every = max(1, total_steps // 48)
+
+    def report_layers(step: int, with_names: bool = False) -> None:
+        norms = []
+        with torch.no_grad():
+            for name in layer_names:
+                sq = 0.0
+                for pair in layer_groups[name]:
+                    a, b = pair["lora_A"].float().flatten(1), pair["lora_B"].float().flatten(1)
+                    sq += float(((b.T @ b) * (a @ a.T)).sum().clamp_min(0))  # ‖B·A‖² without forming the full matrix
+                norms.append(round(lora_scale * (sq / len(layer_groups[name])) ** 0.5, 6))
+        print("LAYERS " + json.dumps({"step": step, "norms": norms, **({"names": layer_names} if with_names else {})}), flush=True)
+
+    if layer_names:
+        report_layers(0, with_names=True)
     global_step = 0
     ema_loss: Optional[float] = None
     loss_history: List[Dict[str, float]] = []
@@ -626,7 +660,7 @@ def main() -> None:
                 all_params = [p for g in param_groups for p in g["params"]]
                 if scaler:
                     scaler.unscale_(optimizer)
-                torch.nn.utils.clip_grad_norm_(all_params, args.max_grad_norm)
+                grad_norm = float(torch.nn.utils.clip_grad_norm_(all_params, args.max_grad_norm))  # size before clipping
                 if scaler:
                     scaler.step(optimizer)
                     scaler.update()
@@ -637,9 +671,12 @@ def main() -> None:
                 global_step += 1
                 step_loss = float(loss.item() * args.gradient_accumulation_steps)
                 ema_loss = step_loss if ema_loss is None else 0.9 * ema_loss + 0.1 * step_loss
-                loss_history.append({"step": global_step, "loss": round(step_loss, 5)})
                 lr_now = lr_scheduler.get_last_lr()[0]
-                print(f"{global_step}/{total_steps} loss={step_loss:.4f} avr_loss={ema_loss:.4f} lr={lr_now:.2e} epoch={epoch}/{args.max_train_epochs}", flush=True)
+                t_mean = float(timesteps.float().mean())
+                loss_history.append({"step": global_step, "loss": round(step_loss, 5), "lr": lr_now, "t": round(t_mean, 1), "gn": round(grad_norm, 5)})
+                print(f"{global_step}/{total_steps} loss={step_loss:.4f} avr_loss={ema_loss:.4f} lr={lr_now:.2e} t={t_mean:.0f} gn={grad_norm:.4f} epoch={epoch}/{args.max_train_epochs}", flush=True)
+                if layer_names and (global_step % layers_every == 0 or global_step == total_steps):
+                    report_layers(global_step)
                 if args.max_train_steps > 0 and global_step >= args.max_train_steps:
                     done = True
                     break

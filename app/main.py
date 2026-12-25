@@ -55,6 +55,13 @@ async def lifespan(app: FastAPI):
     except Exception:
         pass
     yield
+    try:  # a trainer left behind would keep the graphics card busy with nobody watching it
+        from app.services.training_service import TrainingService
+
+        for proc in list(TrainingService._active_procs.values()):
+            TrainingService._kill_process_tree(proc)
+    except Exception:
+        pass
 
 app = FastAPI(
     title=settings.APP_NAME,

@@ -3,7 +3,11 @@ from typing import List, Optional
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
+import threading
+
 from app.services.evaluation_service import EvaluationService
+
+_render_lock = threading.Lock()
 
 router = APIRouter(prefix="/api/evaluation", tags=["LoRA Evaluation & Diagnostics"])
 
@@ -126,6 +130,7 @@ def regenerate_model_card(req: ModelCardRequest):
 @router.post("/test_render")
 def test_render(req: RenderTestRequest):
     try:
+      with _render_lock:  # one model on the card: two renders at once would swap each other's LoRA
         return EvaluationService.render_test_sample(
             project_dir=req.project_dir, prompt=req.prompt, negative_prompt=req.negative_prompt or "", lora_scale=req.lora_scale if req.lora_scale is not None else 0.85,
             seed=req.seed if req.seed is not None else 42, steps=req.steps or 25, model_filename=req.model_filename, base_checkpoint=req.base_checkpoint,
@@ -140,7 +145,8 @@ def test_render(req: RenderTestRequest):
 def compare(req: CompareRequest):
     """Same prompt + seed at several LoRA strengths (0 = untouched base model) with difference metrics."""
     try:
-        return EvaluationService.compare_lora(req.project_dir, req.prompt, req.negative_prompt or "", req.scales, req.seed or 42, req.steps or 25,
+      with _render_lock:
+        return EvaluationService.compare_lora(req.project_dir, req.prompt, req.negative_prompt or "", req.scales, req.seed if req.seed is not None else 42, req.steps or 25,
                                              req.model_filename, req.base_checkpoint, req.aspect_ratio or "1:1", cfg=req.cfg or 6.0)
     except (ValueError, FileNotFoundError) as exc:
         raise HTTPException(status_code=400, detail=str(exc))

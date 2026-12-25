@@ -168,6 +168,8 @@ const Training = {
             setVal("train-batch-input", p.batch_size);
             setVal("adv-grad-accum", p.gradient_accumulation_steps);
             setVal("adv-precision", p.mixed_precision === "no" ? "no" : "auto");
+            const ck = document.getElementById("adv-grad-ckpt");
+            if (ck && typeof p.gradient_checkpointing === "boolean") ck.checked = p.gradient_checkpointing;  // off when enough graphics memory is free: faster, same result
             this.setResolution(p.resolution);
             const badge = document.getElementById("auto-tune-badge");
             if (badge) {
@@ -224,7 +226,14 @@ const Training = {
     async resumeIfRunning() {
         try {
             const st = await fetch(`/api/training/status?project_dir=${encodeURIComponent(AppState.projectDir)}`).then(r => r.json());
+            this.updateViz(st);
             if (st.status === "running") this.startPollingStatus();
+            else if (this.pollInterval) {  // another project was opened while the previous one was being watched
+                clearInterval(this.pollInterval); this.pollInterval = null;
+                const stop = document.getElementById("btn-stop-training"), start = document.getElementById("btn-start-training");
+                if (stop) stop.style.display = "none";
+                if (start) start.disabled = false;
+            }
         } catch (e) { /* ignore */ }
     },
 
@@ -318,6 +327,29 @@ const Training = {
         ctx.fillText(maxLoss.toFixed(2), pl - 5, pt + 8); ctx.fillText(minLoss.toFixed(2), pl - 5, h - pb);
     },
 
+    /** 3D views of the run; the layer view needs the built-in trainer's per-block report. */
+    updateViz(data) {
+        if (!window.Telemetry3D) return;
+        const cv = document.getElementById("training-3d"), flat = document.getElementById("training-loss-chart"), modes = document.getElementById("viz-modes");
+        if (!Telemetry3D.canvas) {
+            Telemetry3D.attach(cv);
+            modes?.querySelectorAll("button").forEach(b => b.addEventListener("click", () => {
+                if (b.disabled) return;
+                modes.querySelectorAll("button").forEach(x => x.classList.toggle("active", x === b));
+                const m = b.dataset.viz;
+                cv.style.display = m === "flat" ? "none" : "block"; flat.style.display = m === "flat" ? "block" : "none";
+                document.getElementById("viz-hint").style.display = m === "flat" ? "none" : "block";
+                if (m !== "flat") Telemetry3D.setMode(m);
+            }));
+        }
+        if (data) Telemetry3D.update(data);
+        const lb = modes?.querySelector('[data-viz="layers"]');
+        if (lb) {
+            lb.disabled = !Telemetry3D.hasLayers();
+            if (lb.disabled && lb.classList.contains("active")) modes.querySelector('[data-viz="space"]').click();
+        }
+    },
+
     collectPayload() {
         const v = id => document.getElementById(id)?.value;
         const c = id => !!document.getElementById(id)?.checked;
@@ -347,7 +379,17 @@ const Training = {
         if (!this.selectedModel) return showToast("Pick an architecture first.", "error");
         if (window.DiagnosticsConsole) { DiagnosticsConsole.clearInlineError("training-error-banner"); DiagnosticsConsole.clearInlineError("training-preflight-error-banner"); }
         const payload = this.collectPayload();
+        try {  // images without a caption are left out of training: say so before the run, not after
+            const a = await fetch(`/api/training/audit?project_dir=${encodeURIComponent(AppState.projectDir)}`).then(r => r.json());
+            const missing = (a.total_frames || 0) - (a.captioned_frames || 0);
+            if (missing > 0 && a.captioned_frames > 0 && !window.confirm(`${missing} of ${a.total_frames} images have no caption and will be left out.\n\nOK: train on the ${a.captioned_frames} captioned images.\nCancel: go to Dataset & Captions and caption them first.`)) {
+                if (typeof switchTab === "function") switchTab("gallery");
+                return;
+            }
+        } catch (e) { /* the server checks again */ }
         const button = document.getElementById("btn-start-training");
+        const go = document.getElementById("btn-goto-testing");
+        if (go) go.textContent = "Open Evaluate & Test";
         if (button) button.disabled = true;
         let response, data;
         try {
@@ -361,7 +403,7 @@ const Training = {
             if (button) button.disabled = false;
             const d = data.detail || data;
             const rec = { endpoint: "/api/training/start", method: "POST", status_code: response.status, error_type: d.error_type || "TrainingPreflightError",
-                          message: typeof d === "string" ? d : (d.message || d.detail || "Training preflight failed"), traceback: d.traceback || "", request_payload: payload, suggestion: d.suggestion || "" };
+                          message: typeof d === "string" ? d : Array.isArray(d) ? d.map(x => `${(x.loc || []).slice(1).join(".")}: ${x.msg}`).join("; ") : (d.message || d.detail || "Training preflight failed"), traceback: d.traceback || "", request_payload: payload, suggestion: d.suggestion || "" };
             if (window.DiagnosticsConsole) { DiagnosticsConsole.errors.unshift(rec); DiagnosticsConsole.updateBadge(); DiagnosticsConsole.renderInlineError("training-preflight-error-banner", rec); }
             return showToast(`${rec.error_type}: ${rec.message}`, "error");
         }
@@ -413,8 +455,9 @@ const Training = {
                 if (lossText) lossText.textContent = data.current_loss != null ? `Loss: ${Number(data.current_loss).toFixed(4)}` : "Loss: —";
                 if (etaText) etaText.textContent = data.status === "running" ? `elapsed ${this.fmtEta(data.elapsed_seconds)}${data.eta_seconds != null ? ` · ETA ${this.fmtEta(data.eta_seconds)}` : ""}` : "";
                 this.drawLossChart(data.loss_history || []);
+                this.updateViz(data);
                 if (logViewer && data.log) { logViewer.innerHTML = data.log.slice(-200).map(l => `<div>› ${l.replace(/</g, "&lt;")}</div>`).join(""); logViewer.scrollTop = logViewer.scrollHeight; }
-                if (["completed", "failed", "stopped", "validated", "handoff"].includes(data.status)) {
+                if (["completed", "failed", "stopped", "validated", "handoff", "idle"].includes(data.status)) {
                     clearInterval(this.pollInterval);
                     this.pollInterval = null;
                     if (stopBtn) stopBtn.style.display = "none";
@@ -423,6 +466,8 @@ const Training = {
                         showToast(`Training completed: ${data.output_file ? data.output_file.split(/[\\/]/).pop() : "LoRA"} verified (${data.verification?.adapter_pairs || "?"} modules).`, "success");
                         this.loadLoRAVault();
                         if (window.Evaluation) window.Evaluation.load();
+                        const go = document.getElementById("btn-goto-testing");
+                        if (go && data.output_file) go.textContent = `Test ${data.output_file.split(/[\\/]/).pop()} now`;
                     } else if (data.status === "failed") {
                         const rec = { endpoint: "/api/training/status", method: "GET", status_code: 200, error_type: "TrainingExecutionError", message: data.error || "Training failed.", traceback: (data.log || []).slice(-25).join("\n"), suggestion: "Read the trainer log above; out-of-memory → lower resolution/batch or enable gradient checkpointing." };
                         if (window.DiagnosticsConsole) { DiagnosticsConsole.errors.unshift(rec); DiagnosticsConsole.updateBadge(); DiagnosticsConsole.renderInlineError("training-error-banner", rec); }

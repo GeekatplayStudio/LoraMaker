@@ -474,6 +474,10 @@ class DatasetService:
         from PIL import Image
 
         p_dir = Path(project_dir)
+        from app.services.training_service import TrainingService  # late import: training_service imports this module
+
+        if TrainingService.get_job_status(str(p_dir)).get("status") == "running":
+            raise ValueError("Training is reading this dataset. Stop the run or wait for it to finish before exporting again.")
         meta = cls.load_project_meta(project_dir) or {}
         trigger = meta.get("trigger_token", "subject")
         class_token = (class_token or meta.get("subject_type") or "").strip()
