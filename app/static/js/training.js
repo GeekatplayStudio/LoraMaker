@@ -22,8 +22,14 @@ const Training = {
         document.getElementById("btn-audit-dataset")?.addEventListener("click", () => this.audit());
         document.getElementById("btn-refresh-manifest")?.addEventListener("click", () => this.loadDatasetManifest());
         document.getElementById("btn-refresh-vault")?.addEventListener("click", () => this.loadLoRAVault());
-        ["train-epochs-input", "train-repeats-input", "train-batch-input", "adv-grad-accum"].forEach(id => document.getElementById(id)?.addEventListener("input", () => this.updateStepsEstimate()));
+        ["train-epochs-input", "train-repeats-input", "train-batch-input", "adv-grad-accum", "adv-max-steps"].forEach(id => document.getElementById(id)?.addEventListener("input", () => this.updateStepsEstimate()));
         document.getElementById("train-backend")?.addEventListener("change", () => this.updateBackendBox());
+        document.getElementById("train-preset")?.addEventListener("change", () => {
+            const cap = document.getElementById("adv-max-steps");
+            if (cap && !document.getElementById("train-preset").value) cap.value = 0;  // back to auto-tuned: drop the preset's step cap
+            if (!AppState.projectDir) showToast("Create or select a project first.", "info");
+            else if (this.selectedModel) this.loadModelProfile(this.selectedModel);
+        });
         this.loadCapabilities();
     },
 
@@ -101,8 +107,7 @@ const Training = {
         const box = document.getElementById("backend-status-box");
         if (a.musubi && box) box.setAttribute("data-musubi", `musubi-tuner: ${a.musubi.prefix}_train_network.py${a.musubi.task ? " task " + a.musubi.task : ""}${a.musubi.one_frame_images ? " (images train in one-frame mode)" : ""} - runs latent cache, text-encoder cache, then training. Video clips in Training/clips/ are added as a video dataset.`);
         else if (box) box.removeAttribute("data-musubi");
-        const resSel = document.getElementById("train-resolution");
-        if (resSel) resSel.value = String(a.resolution === 720 ? 768 : a.resolution);
+        this.setResolution(a.resolution);
         this.updateBackendBox();
         this.loadModelProfile(this.selectedModel);
     },
@@ -126,6 +131,14 @@ const Training = {
         box.innerHTML = lines.join("");
     },
 
+    /** Video models use 480 or 720. A <select> without that option goes blank, and the form would then send 1024. */
+    setResolution(px) {
+        const sel = document.getElementById("train-resolution");
+        if (!sel || !px) return;
+        if (![...sel.options].some(o => o.value === String(px))) sel.add(new Option(String(px), String(px)));
+        sel.value = String(px);
+    },
+
     updateStepsEstimate() {
         const el = document.getElementById("steps-estimate");
         if (!el) return;
@@ -134,8 +147,10 @@ const Training = {
         const repeats = +document.getElementById("train-repeats-input")?.value || 1;
         const batch = +document.getElementById("train-batch-input")?.value || 1;
         const accum = +document.getElementById("adv-grad-accum")?.value || 1;
-        const steps = Math.ceil((n * repeats) / (batch * accum)) * epochs;
-        el.textContent = n ? `≈ ${steps} optimizer steps (${n} images × ${repeats} repeats × ${epochs} epochs ÷ batch ${batch}×${accum})` : "";
+        const cap = +document.getElementById("adv-max-steps")?.value || 0;
+        const full = Math.ceil((n * repeats) / (batch * accum)) * epochs;
+        const steps = cap ? Math.min(cap, full) : full;
+        el.textContent = n ? `≈ ${steps} optimizer steps${cap && cap < full ? `, capped by Max steps` : ""} (${n} images × ${repeats} repeats × ${epochs} epochs ÷ batch ${batch}×${accum})` : "";
     },
 
     async loadModelProfile(modelId) {
@@ -153,17 +168,35 @@ const Training = {
             setVal("train-batch-input", p.batch_size);
             setVal("adv-grad-accum", p.gradient_accumulation_steps);
             setVal("adv-precision", p.mixed_precision === "no" ? "no" : "auto");
-            const resSel = document.getElementById("train-resolution");
-            if (resSel && p.resolution) resSel.value = String(p.resolution);
+            this.setResolution(p.resolution);
             const badge = document.getElementById("auto-tune-badge");
             if (badge) {
                 badge.innerHTML = ` <strong>Auto-tuned</strong> for ${p.device_name} (${p.vram_tier}): ${p.resolution}px, batch ${p.batch_size}×${p.gradient_accumulation_steps}, ${p.mixed_precision}, ${p.optimizer_type}, LR ${p.learning_rate}. ${p.notes || ""}`;
                 badge.style.display = "block";
             }
+            await this.applyPreset(modelId);
             this.updateStepsEstimate();
         } catch (e) {
             console.warn("Auto-tune error:", e);
         }
+    },
+
+    /** Overwrite the auto-tuned values with the chosen preset's; the user can still edit every field. */
+    async applyPreset(modelId) {
+        const id = document.getElementById("train-preset")?.value;
+        if (!id) return;
+        const res = await fetch(`/api/training/presets?project_dir=${encodeURIComponent(AppState.projectDir)}&base_model=${encodeURIComponent(modelId)}`);
+        if (!res.ok) return showToast("The preset could not be loaded; auto-tuned values are shown.", "error");
+        const preset = (await res.json()).presets.find(p => p.id === id);
+        if (!preset || modelId !== this.selectedModel) return;
+        const p = preset.plan;
+        const values = { "train-rank-input": p.lora_rank, "train-alpha-input": p.lora_alpha, "train-lr-input": p.learning_rate, "train-epochs-input": p.epochs,
+                         "train-repeats-input": p.repeats, "train-batch-input": p.batch_size, "adv-grad-accum": p.gradient_accumulation_steps,
+                         "adv-max-steps": p.max_train_steps };
+        this.setResolution(p.resolution);
+        for (const [field, value] of Object.entries(values)) { const el = document.getElementById(field); if (el) el.value = String(value); }
+        const badge = document.getElementById("auto-tune-badge");
+        if (badge) badge.innerHTML = `<strong>${preset.name}</strong>: ${preset.description} ${p.resolution}px, rank ${p.lora_rank}, LR ${p.learning_rate}.`;
     },
 
     async audit() {

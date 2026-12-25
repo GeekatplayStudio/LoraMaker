@@ -15,7 +15,7 @@ from app.services.training_service import TrainingService
 pytestmark = pytest.mark.real_probe
 
 
-def _settle(timeout=20):
+def _settle(timeout=180):  # a real "import torch" can take a minute on a busy machine
     end = time.time() + timeout
     while EnvProbe._running and time.time() < end:
         time.sleep(0.05)

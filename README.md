@@ -63,6 +63,10 @@ python run_app.py                # opens http://127.0.0.1:7860
 5. **LoRA Training** → pick an architecture that shows ✅, keep the auto-tuned defaults, *Start training*. Watch loss and ETA. A `.safetensors` + `.metrics.json` lands in `projects/<name>/Training/output/`.
 6. **Evaluate & Test** → *Compare base vs LoRA* on the *Identity check* prompt; the subject should appear only when the LoRA is on, and the *Leak check* prompt (no trigger) should not show it. Read *How to use this LoRA* for ready-to-paste ComfyUI / A1111 / diffusers usage, then deploy to ComfyUI.
 
+### Is training really working?
+
+Double-click `verify_training.bat`. It trains a few real steps on your SD 1.5 or SDXL checkpoint and checks that the LoRA learned and loads. `verify_training.bat --tiny` does the same on a miniature model without a GPU or a download. For a check on your own dataset, pick the **Smoke test** preset in the training form.
+
 ## Hardware tiers (auto-detected)
 
 | VRAM | Defaults | Trainable here |

@@ -69,6 +69,18 @@ def get_auto_tune(project_dir: str = Query(...), base_model: str = Query("sdxl-1
     return HardwareService.get_auto_tuned_params(base_model=base_model, dataset_frame_count=max(2, ds.get("total_count", 20)))
 
 
+@router.get("/presets")
+def get_training_presets(project_dir: str = Query(...), base_model: str = Query("sdxl-1.0")):
+    """Step-budgeted presets with the exact values each one gives for this GPU, architecture and dataset size."""
+    from app.services.dataset_service import DatasetService
+    from app.services.hardware_service import HardwareService
+    from app.services.training_presets import list_presets, resolve_preset
+
+    images = DatasetService.get_project_dataset(project_dir, include_dims=False).get("total_count", 0)
+    tuned = HardwareService.get_auto_tuned_params(base_model=base_model, dataset_frame_count=max(2, images))
+    return {"presets": [{**p, "plan": resolve_preset(p["id"], tuned, images)} for p in list_presets()]}
+
+
 @router.get("/profile")
 def get_training_profile(base_model_id: str = Query("sdxl-1.0")):
     return TrainerAgent.get_training_profile(base_model_id)

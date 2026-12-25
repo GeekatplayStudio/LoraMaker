@@ -190,8 +190,10 @@ window.Evaluation = {
             const data = await fetch(`/api/evaluation/analytics?project_dir=${encodeURIComponent(AppState.projectDir)}${this.selectedModel ? `&model_filename=${encodeURIComponent(this.selectedModel)}` : ""}`).then(r => r.json());
             if (data.hardware) set("eval-stat-hardware", `${data.hardware.device} (${data.hardware.vram_total_gb} GB)`);
             if (data.success && data.telemetry_verified) {
-                set("eval-stat-loss-reduction", data.loss_reduction_percent != null ? `−${data.loss_reduction_percent}%` : "—");
-                set("eval-stat-loss-curve", `${data.initial_loss} → ${Number(data.final_loss).toFixed(4)} · ${data.total_steps || "?"} steps${data.epochs ? ` / ${data.epochs} epochs` : ""}`);
+                set("eval-stat-loss-reduction", data.loss_reduction_percent != null ? `${data.loss_reduction_percent < 0 ? "+" : "−"}${Math.abs(data.loss_reduction_percent)}%` : "—");
+                const lc = data.learning_check;  // same images and noise before and after: the reliable comparison
+                if (lc) set("eval-stat-loss-reduction", `${lc.change_percent > 0 ? "+" : "−"}${Math.abs(lc.change_percent)}%`);
+                set("eval-stat-loss-curve", `${data.initial_loss} → ${Number(data.final_loss).toFixed(4)} · ${data.total_steps || "?"} steps${data.epochs ? ` / ${data.epochs} epochs` : ""}${lc ? ` · fixed batch ${lc.loss_before.toFixed(4)} → ${lc.loss_after.toFixed(4)}` : ""}`);
                 set("eval-stat-convergence", data.convergence_status);
             } else {
                 set("eval-stat-loss-reduction", "—"); set("eval-stat-loss-curve", data.error || "No telemetry recorded for this file"); set("eval-stat-convergence", "no telemetry");

@@ -515,6 +515,40 @@ def main() -> None:
         save_file(tensors, str(path), metadata=meta)
         return {"path": str(path), "tensors": len(tensors), "size_mb": round(path.stat().st_size / 1024 ** 2, 2)}
 
+    # ---------------------------------------------------------------- learning check
+    # The same images, noise and timesteps before and after training.  Per-step losses jump with the random
+    # timestep, so only a fixed batch shows whether the adapter learned.  Own generator: training stays reproducible.
+    eval_gen = torch.Generator().manual_seed(args.seed)
+    eval_items = []
+    for k in range(8):
+        item = cached[(k * len(cached)) // 8]
+        eval_items.append((item, torch.randn(item["latents"].shape, generator=eval_gen), int(noise_scheduler.config.num_train_timesteps * (k + 0.5) / 8)))
+
+    def fixed_batch_loss() -> float:
+        trained = [unet] + (text_encoders if args.train_text_encoder else [])
+        for m in trained:
+            m.eval()
+        total = 0.0
+        with torch.no_grad():
+            for item, noise_cpu, step_t in eval_items:
+                lat = item["latents"].unsqueeze(0).to(device, dtype=weight_dtype)
+                nz = noise_cpu.unsqueeze(0).to(device, dtype=weight_dtype)
+                ts = torch.tensor([step_t], device=device).long()
+                with torch.autocast(device_type=device.type, dtype=weight_dtype, enabled=(mp != "no" and device.type == "cuda")):
+                    emb, pool = encode([item["caption"]]) if args.train_text_encoder else text_cache[item["caption"]]
+                    cond = None
+                    if is_sdxl:
+                        ids = [item["orig"][1], item["orig"][0], item["crop"][1], item["crop"][0], item["size"][1], item["size"][0]]
+                        cond = {"text_embeds": pool.to(device, dtype=weight_dtype), "time_ids": torch.tensor([ids], device=device, dtype=weight_dtype)}
+                    out = unet(noise_scheduler.add_noise(lat, nz, ts), ts, encoder_hidden_states=emb.to(device, dtype=weight_dtype), added_cond_kwargs=cond).sample
+                goal = noise_scheduler.get_velocity(lat, nz, ts) if prediction_type == "v_prediction" else nz
+                total += float(F.mse_loss(out.float(), goal.float()))
+        for m in trained:
+            m.train()
+        return total / len(eval_items)
+
+    loss_before = fixed_batch_loss()
+
     # ---------------------------------------------------------------- train
     unet.train()
     if args.train_text_encoder:
@@ -616,6 +650,8 @@ def main() -> None:
             print(f"CHECKPOINT epoch={epoch} file={ck} size_mb={info['size_mb']}", flush=True)
 
     # ---------------------------------------------------------------- save
+    loss_after = fixed_batch_loss()
+    logger.info("Loss on a fixed batch: %.5f before training, %.5f after", loss_before, loss_after)
     unet.eval()
     final = out_dir / f"{args.output_name}.safetensors"
     info = save_adapter(final, global_step, epoch, loss_history)
@@ -629,6 +665,8 @@ def main() -> None:
         "images": len(samples),
         "initial_loss": loss_history[0]["loss"] if loss_history else None,
         "final_loss": ema_loss,
+        "fixed_batch_loss_before": round(loss_before, 6),
+        "fixed_batch_loss_after": round(loss_after, 6),
         "loss_history": loss_history,
         "trainable_params": n_params,
         "optimizer": opt_name,

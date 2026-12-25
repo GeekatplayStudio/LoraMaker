@@ -294,7 +294,12 @@ class EvaluationService:
         history = data.get("loss_history") or []
         initial, final = data.get("initial_loss"), data.get("final_loss")
         reduction = round((1 - final / max(initial, 1e-6)) * 100, 1) if (initial is not None and final is not None) else None
-        return {"success": True, "metrics_verified": truth.get("provenance") == "verified", "telemetry_verified": bool(history), **base,
+        summary = data.get("trainer_summary") or {}
+        before, after = summary.get("fixed_batch_loss_before"), summary.get("fixed_batch_loss_after")
+        learning = None
+        if before and after is not None:
+            learning = {"loss_before": before, "loss_after": after, "change_percent": round((after / before - 1) * 100, 1), "improved": after < before}
+        return {"success": True, "learning_check": learning, "metrics_verified": truth.get("provenance") == "verified", "telemetry_verified": bool(history), **base,
                 "model_filename": selected.name, "base_model": data.get("clean_base_model"), "initial_loss": initial, "final_loss": final,
                 "loss_reduction_percent": reduction, "epochs": data.get("epochs"), "total_steps": data.get("total_steps"), "loss_history": history[-400:],
                 "training_engine": data.get("training_engine"), "provenance": truth.get("provenance"), "artifact_verified": True,

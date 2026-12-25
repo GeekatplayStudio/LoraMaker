@@ -307,6 +307,7 @@ class VideoService:
 
     @staticmethod
     def suggest_keyframe_candidates(video_path: str, max_candidates: int = 8) -> List[Dict[str, Any]]:
+        """The frames where the picture changes most, spread over the video.  The score is measured; no pose is guessed."""
         cap = cv2.VideoCapture(video_path)
         if not cap.isOpened():
             return []
@@ -315,14 +316,27 @@ class VideoService:
             total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
             if total <= 0:
                 return []
-            step = max(1, total // (max_candidates + 1))
-            indices = [step * (i + 1) for i in range(max_candidates) if step * (i + 1) < total]
-            labels = ["Establishing shot", "Front view", "3/4 view", "Profile", "Action / motion", "Close-up", "Lighting variation", "Final pose"]
+            stride = max(1, total // 400)  # sample at most ~400 frames so long videos stay quick
+            scores, prev = [], None
+            for f_idx in range(0, total, stride):
+                frame = VideoService._read_frame(cap, f_idx)
+                if frame is None:
+                    continue
+                small = cv2.resize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (96, 54), interpolation=cv2.INTER_AREA).astype(np.float32)
+                if prev is not None:
+                    scores.append((f_idx, float(np.mean(np.abs(small - prev)))))
+                prev = small
+            top = max((s for _, s in scores), default=0.0) or 1.0
+            min_gap = max(1, total // (max_candidates * 2))
+            chosen: List[Any] = []
+            for f_idx, score in sorted(scores, key=lambda x: x[1], reverse=True):
+                if len(chosen) < max_candidates and all(abs(f_idx - c) >= min_gap for c, _ in chosen):
+                    chosen.append((f_idx, score))
             out = []
-            for i, f_idx in enumerate(indices):
+            for f_idx, score in sorted(chosen):
                 sec = f_idx / fps
-                out.append({"frame_index": f_idx, "timestamp": round(sec, 2), "timestamp_formatted": VideoService._format_time(sec),
-                            "suggested_pose": labels[i % len(labels)], "reason": f"Candidate at {VideoService._format_time(sec)}"})
+                out.append({"frame_index": f_idx, "timestamp": round(sec, 2), "timestamp_formatted": VideoService._format_time(sec), "change_score": round(score / top, 3),
+                            "reason": f"Picture change is {round(100 * score / top)}% of the strongest change in this video"})
             return out
         finally:
             cap.release()

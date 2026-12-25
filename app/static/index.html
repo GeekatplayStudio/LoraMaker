@@ -367,6 +367,17 @@ Select a preset or ask me anything to get started!
             </div>
           </div>
 
+          <div class="form-group">
+            <label class="form-label" for="train-preset">Preset</label>
+            <select id="train-preset" class="form-select">
+              <option value="" selected>Auto-tuned for this GPU and dataset</option>
+              <option value="smoke_test">Smoke test (20 steps): proves the trainer works</option>
+              <option value="fast">Fast (400 steps): a quick first version</option>
+              <option value="balanced">Balanced (900 steps)</option>
+              <option value="quality">Quality (1600 steps): higher rank, lower learning rate</option>
+            </select>
+          </div>
+
           <!-- Auto-Tune badge -->
           <div id="auto-tune-badge" style="display: none; padding: 8px 14px; background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.4); border-radius: 8px; color: #38bdf8; font-size: 0.82rem;"></div>
 

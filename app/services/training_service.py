@@ -425,6 +425,24 @@ class TrainingService:
         return str(path.resolve())
 
     # ------------------------------------------------------------------ verification
+    @staticmethod
+    def check_trained(model: Path) -> int:
+        """Number of LoRA modules that learned something.  Up matrices start at zero and only gradient descent changes them."""
+        import torch
+        from safetensors import safe_open
+
+        trained = 0
+        with safe_open(str(model), framework="pt", device="cpu") as f:
+            ups = [k for k in f.keys() if k.endswith(".lora_up.weight") or ".lora_B." in k]
+            for k in ups:
+                t = f.get_tensor(k)
+                if not torch.isfinite(t).all():
+                    raise RuntimeError(f"The LoRA contains NaN or infinite weights ({k}). Lower the learning rate.")
+                trained += bool(t.any())
+        if trained < max(1, len(ups) // 2):
+            raise RuntimeError(f"The LoRA was not trained: only {trained} of {len(ups)} modules differ from their zero start.")
+        return trained
+
     @classmethod
     def verify_artifact(cls, model: Path, base_model: str) -> Dict[str, Any]:
         if not model.is_file() or model.stat().st_size < 256 * 1024:
@@ -442,7 +460,7 @@ class TrainingService:
         expect = FAMILY_ARCH_EXPECT.get(fam, ())
         if expect and arch and not any(e in arch for e in expect):
             raise RuntimeError(f"Output metadata '{arch.strip()}' does not match {spec['name']}.")
-        return {"tensor_count": len(keys), "adapter_pairs": pairs, "architecture": metadata.get("modelspec.architecture", ""), "metadata_keys": len(metadata)}
+        return {"tensor_count": len(keys), "adapter_pairs": pairs, "trained_modules": cls.check_trained(model), "architecture": metadata.get("modelspec.architecture", ""), "metadata_keys": len(metadata)}
 
     # ------------------------------------------------------------------ start
     @staticmethod

@@ -50,4 +50,7 @@ def test_auto_extract_even_and_scene(sample_video_path, temp_project_dir):
 def test_suggest_keyframe_candidates(sample_video_path):
     cands = VideoService.suggest_keyframe_candidates(sample_video_path, max_candidates=4)
     assert len(cands) == 4
-    assert all("frame_index" in c for c in cands)
+    frames = [c["frame_index"] for c in cands]
+    assert frames == sorted(frames) and min(b - a for a, b in zip(frames, frames[1:])) >= 48 // 8
+    assert max(c["change_score"] for c in cands) == 1.0
+    assert not any("suggested_pose" in c for c in cands)  # a pose label would be a guess

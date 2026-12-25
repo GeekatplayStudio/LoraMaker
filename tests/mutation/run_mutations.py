@@ -39,6 +39,10 @@ class Mutant:
 
 
 MUTANTS: List[Mutant] = [
+    Mutant("train-untrained-adapter", "app/services/training_service.py",
+           "if trained < max(1, len(ups) // 2):", "if False:",
+           ["tests/test_training_presets.py::test_an_untrained_adapter_is_rejected"],
+           "an adapter whose up matrices are still zero was never trained"),
     # ---- evaluation_service: artifact truth / provenance
     Mutant("eval-pairs-threshold", "app/services/evaluation_service.py",
            'if pairs < 4:\n            return {"verified": False, "reason": "Artifact lacks LoRA adapter tensor pairs (not a LoRA)."}',
