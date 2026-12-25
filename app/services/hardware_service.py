@@ -11,12 +11,24 @@ and recommends optimal training & inference configurations across hardware tiers
 - CPU / MPS Fallback: Minimal memory profile with advisory telemetry
 """
 
+import subprocess
 import os
 import psutil
 import torch
 from typing import Dict, Any, Optional
 
 class HardwareService:
+    @staticmethod
+    def _driver_free_gb(uuid: str) -> Optional[float]:
+        """Free memory according to the NVIDIA driver.  On Windows PyTorch leaves out most of what other programs hold."""
+        gpu = ["-i", uuid if uuid.startswith("GPU-") else f"GPU-{uuid}"] if uuid else ["-i", "0"]
+        try:
+            res = subprocess.run(["nvidia-smi", *gpu, "--query-gpu=memory.free", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=5,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            return round(float(res.stdout.strip().splitlines()[0]) / 1024, 2)
+        except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+            return None
+
     @staticmethod
     def get_hardware_profile() -> Dict[str, Any]:
         """Detect and return complete system hardware profile with intelligent tuning recommendations."""
@@ -40,6 +52,9 @@ class HardwareService:
             try:
                 free_bytes, total_bytes = torch.cuda.mem_get_info(dev_idx)
                 free_vram_gb = round(free_bytes / (1024 ** 3), 2)
+                driver_free = HardwareService._driver_free_gb(str(getattr(props, "uuid", "") or ""))
+                if driver_free is not None:
+                    free_vram_gb = min(free_vram_gb, driver_free)
             except Exception:
                 free_vram_gb = total_vram_gb
 

@@ -24,7 +24,7 @@ Quantisation is read from the safetensors header (`quantization` = bf16 / fp16 /
 
 1. `<prefix>_cache_latents.py` – VAE latents for every image (and video clip) into `Training/musubi_cache/<arch>/`.
 2. `<prefix>_cache_text_encoder_outputs.py` – caption embeddings (fp8 text encoder below 16 GB VRAM).
-3. `accelerate launch <prefix>_train_network.py` – LoRA training with the architecture's flow-matching settings (`--timestep_sampling shift`, `--discrete_flow_shift` 2.0 Z-Image / 2.2 Qwen-Image / 3.0 Wan / uniform for H3), `--fp8_base --fp8_scaled` and `--blocks_to_swap` sized to your VRAM, `--metadata_arch` so the studio's verification and model cards work unchanged.
+3. `accelerate launch <prefix>_train_network.py` – LoRA training with the architecture's flow-matching settings (`--timestep_sampling shift`, `--discrete_flow_shift` 2.0 Z-Image / 2.2 Qwen-Image / 3.0 Wan / uniform for H3), `--fp8_base --fp8_scaled` and `--blocks_to_swap` sized to the VRAM that is free when the run starts (close other programs that use the graphics card: a large model next to an open video editor trains much slower), `--metadata_arch` so the studio's verification and model cards work unchanged.
 
 The dataset is `Training/musubi_dataset.toml`: an image dataset from the exported `Training/img/` folder plus, for video architectures, a video dataset from `Training/clips/` (drop short mp4/mov clips there; `target_frames` defaults to the architecture's clip length). MiniMax-H3 image LoRAs use musubi's one-frame mode with the guidance-loss recipe (uncond cache written during text-encoder caching), which the upstream docs require to avoid structural drift.
 
@@ -43,7 +43,26 @@ One dataset of 76 images. Figures come from each adapter's `.metrics.json`.
 | FLUX.1 [schnell] | kohya sd-scripts | 152 | 16 | 1024 | 28 min | 146.2 MB | 304 |
 | SDXL 1.0 | built-in | 300 | 16 | 1024 | 6 min | 80.2 MB | 700 |
 
-"Verified" means the trainer finished and the file is a valid adapter whose hash matches its record. These are short runs that prove the pipeline, not finished-quality LoRAs. The other architectures in the app are wired up but have no recorded run yet: Z-Image Turbo, Qwen-Image, Wan 2.1 14B, Wan 2.2, MiniMax-H3, HunyuanVideo, FLUX.1 [dev], SD 1.5 and SD 3.
+"Verified" means the trainer finished and the file is a valid adapter whose hash matches its record. These are short runs that prove the pipeline, not finished-quality LoRAs.
+
+### Short runs (2026-12-24, same machine, musubi-tuner 0.3.6, sd-scripts 0.13.1)
+
+Runs of 8 to 12 steps through the app, repeated after the trainer update. They show that caching, training, saving and verification work for each model. They say nothing about the quality of a full run.
+
+| Architecture | Trainer | Time | LoRA modules |
+| --- | --- | --- | --- |
+| SDXL 1.0 | kohya sd-scripts | 89 s | 722 |
+| SDXL 1.0 | built-in | 77 s | 700 |
+| SD 1.5 | built-in | 31 s | 160 |
+| Wan 2.1 T2V 1.3B | musubi-tuner | 255 s | 300 |
+| Z-Image (base) | musubi-tuner | 147 s | 210 |
+| Z-Image Turbo | musubi-tuner | 132 s | 210 |
+| Qwen-Image | musubi-tuner | 453 s | 836 of 840 |
+| MiniMax-H3 (one frame) | musubi-tuner | 368 s | 200 |
+
+- MiniMax-H3 reports a loss of about 11 to 16, against 0.8 for the same images without the guidance loss. That is the expected order of magnitude: the guidance target is amplified by 4, so the unpredictable part of the squared error grows about 16 times. Compare H3 losses only with other H3 runs at the same guidance scale.
+- Wan 2.1 14B was not run: this machine has no text-to-video weights of that size in a format the trainer accepts.
+- No recorded run yet: Wan 2.2, HunyuanVideo, FLUX.1 [dev] and SD 3. FLUX.1 [schnell] was not repeated with sd-scripts 0.13.1.
 
 
 ## Built-in trainer (`app/services/lora_trainer_worker.py`)

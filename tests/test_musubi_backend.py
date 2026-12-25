@@ -108,7 +108,7 @@ def test_minimax_steps_one_frame_guidance_loss(tmp_path):
     lat, te, tr = (" ".join(s["command"]) for s in steps)
     assert "--video_vae=" in lat and "--audio_vae=" in lat and "--task=t2va" in lat and "--one_frame" in lat
     assert "--uncond_output=" in te and "--text_encoder_blocks_to_swap=50" in te and "--one_frame" in te
-    assert "--h3_guidance_loss_scale=4.0" in tr and "--h3_guidance_loss_uncond_cache=" in tr and "--blocks_to_swap=48" in tr and "--one_frame" in tr
+    assert "--h3_guidance_loss_scale=4.0" in tr and "--h3_guidance_loss_uncond_cache=" in tr and "--blocks_to_swap=48 " in tr and "--block_swap_h2d_only" in tr and "--gradient_checkpointing" in tr and "--one_frame" in tr
     assert tr.count("--task=t2va") == 1
     assert "--vae=" not in tr and "--fp8_base" not in tr  # H3 takes no --vae at train time and rejects fp8
 
@@ -124,6 +124,31 @@ def test_generate_command_lora_and_video_flags(tmp_path):
     cmdw = MusubiService.build_generate_command("/musubi", "py", w, Path("/m/w.safetensors"), _comps(vae="/v", t5="/t"), "tok", "", tmp_path, 1, None, None, None, 0.0, HW24)
     jw = " ".join(cmdw)
     assert "wan_generate_video.py" in jw and "--video_size 480 832" in jw and "--video_length=33" in jw and "--output_type=both" in jw and "--task=t2v-1.3B" in jw and "--fp8" in jw
+
+
+def test_more_blocks_are_swapped_when_other_programs_hold_vram():
+    """Seen for real: an open video editor held 8 GB, 3.7 GB of Qwen-Image spilled into system memory and training crawled."""
+    def swap(arch, free):
+        return MusubiService.swap_for(get_architecture(arch), {"total_vram_gb": 24.0, "free_vram_gb": free})
+
+    assert swap("qwen-image", 22.5) == 16  # normal desktop: unchanged
+    assert swap("qwen-image", 15.6) == 36
+    assert swap("qwen-image", 4.0) == 45  # never above the model's own limit
+    assert swap("z-image-base", 15.6) == 10
+    assert swap("wan-2.1-t2v-1.3b", 15.6) == 0  # small model still fits
+    assert MusubiService.swap_for(get_architecture("qwen-image"), {"total_vram_gb": 24.0}) == 16
+
+
+def test_free_vram_comes_from_the_driver(monkeypatch):
+    """PyTorch on Windows said 13.1 GB were free when the driver said 1.4 GB."""
+    from types import SimpleNamespace
+
+    from app.services import hardware_service as hs
+
+    monkeypatch.setattr(hs.subprocess, "run", lambda cmd, **kw: SimpleNamespace(stdout="1428\n"))
+    assert hs.HardwareService._driver_free_gb("abc") == 1.39
+    monkeypatch.setattr(hs.subprocess, "run", lambda cmd, **kw: SimpleNamespace(stdout="[N/A]\n"))
+    assert hs.HardwareService._driver_free_gb("") is None
 
 
 # ----------------------------------------------------------------------------- registry
@@ -222,6 +247,27 @@ def test_every_musubi_architecture_declares_its_contract():
     for a in caps["architectures"]:
         if a["id"] == "ltx-2":
             assert a["available"] is False and a["recommended_backend"] == "external"
+
+
+def test_a_character_animation_model_is_not_offered_as_wan_text_to_video(tmp_path, monkeypatch):
+    """Seen for real: Wan 2.1 14B was called trainable because a SCAIL-2 file has the same name pattern and size."""
+    def wan(name, channels):
+        f = tmp_path / name
+        _write(f, {"blocks.0.cross_attn.k.weight": torch.zeros(4, 4, dtype=torch.float16), "patch_embedding.weight": torch.zeros(5120, channels, 1, 2, 2, dtype=torch.float16)})
+        return {"path": str(f), "name": name, "trainable": True, **ModelRegistry.classify_checkpoint(f)}
+
+    scail, t2v = wan("wan2.1_14B_SCAIL_2_fp16.safetensors", 20), wan("wan2.1_t2v_14B_fp16.safetensors", 16)
+    monkeypatch.setattr(ModelRegistry, "find_checkpoints", classmethod(lambda cls, **kw: [scail, t2v]))
+    assert [c["name"] for c in ModelRegistry.candidates_for_architecture("wan-2.1-t2v-14b")] == [t2v["name"]]
+    with pytest.raises(ValueError, match="pose-conditioned"):
+        TrainingService._resolve_backend("wan-2.1-t2v-14b", base_checkpoint=scail["path"])
+
+
+def test_the_trainers_own_error_is_reported():
+    log = ["Traceback (most recent call last):", "RuntimeError: size mismatch for patch_embedding.weight", "Traceback (most recent call last):",
+           "subprocess.CalledProcessError: Command '[...]' returned non-zero exit status 1."]
+    assert TrainingService._failure_reason(log) == "RuntimeError: size mismatch for patch_embedding.weight"
+    assert TrainingService._failure_reason(["just stopped"]) == "just stopped"
 
 
 def test_verify_artifact_accepts_musubi_metadata(tmp_path):

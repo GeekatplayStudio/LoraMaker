@@ -153,6 +153,9 @@ class ModelRegistry:
                     shape = pe.get("shape", []) if isinstance(pe, dict) else []
                     dim = shape[0] if shape else 0
                     size = "1.3B" if dim and dim <= 1536 else ("5B" if dim and dim <= 3072 else "14B")
+                    if len(shape) > 1 and shape[1] != 16:
+                        # text-to-video takes 16 latent channels; I2V, Animate, SCAIL and the like take more and cannot stand in for it
+                        size += f" image- or pose-conditioned ({shape[1]} input channels)"
                     variant = "wan2.2" if "wan2.2" in name or "wan2_2" in name else "wan2.1"
                     if "high_noise" in name:
                         variant += " high_noise"

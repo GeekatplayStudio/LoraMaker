@@ -463,6 +463,13 @@ class TrainingService:
 
     # ------------------------------------------------------------------ start
     @staticmethod
+    def _failure_reason(lines: List[str]) -> str:
+        """The trainer's own error.  ``accelerate launch`` adds a second traceback about the exit code, which says nothing."""
+        wrapper = ("calledprocesserror", "traceback (most recent call last)")
+        errors = [l for l in lines if any(k in l.lower() for k in ("error", "exception", "failed", "out of memory")) and not any(w in l.lower() for w in wrapper)]
+        return errors[-1] if errors else (lines[-1] if lines else "")
+
+    @staticmethod
     def _drop_unsupported_options(backend: str, spec: Dict[str, Any], cfg: Dict[str, Any]) -> List[str]:
         """Switch off options the chosen trainer cannot apply and return their names, so the log and manifest state what really ran."""
         off: Dict[str, Any] = {}
@@ -686,8 +693,7 @@ class TrainingService:
                 if proc.returncode != 0:
                     if job.get("status") == "stopped":
                         return
-                    err_lines = [l for l in all_lines if any(k in l.lower() for k in ("error", "exception", "failed", "out of memory", "traceback"))]
-                    detail = err_lines[-1] if err_lines else (all_lines[-1] if all_lines else f"Exited with code {proc.returncode}")
+                    detail = cls._failure_reason(all_lines) or f"Exited with code {proc.returncode}"
                     raise RuntimeError(f"Step '{step['name']}' exited with code {proc.returncode}: {detail}")
             if job.get("status") == "stopped":
                 return

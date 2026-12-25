@@ -18,6 +18,7 @@ LoRA output uses kohya ``lora_unet_*.lora_down/lora_up/alpha`` keys plus ``ss_*`
 from __future__ import annotations
 
 import json
+import math
 import shutil
 import subprocess
 from pathlib import Path
@@ -199,7 +200,7 @@ class MusubiService:
                  f"--network_module={m['network_module']}", f"--network_dim={cfg['lora_rank']}", f"--network_alpha={cfg['lora_alpha']}",
                  run_length_flag(cfg), f"--seed={cfg['seed']}", f"--output_dir={output_dir}", f"--output_name={output_name}",
                  f"--metadata_arch={spec['output_arch_tag']}", f"--metadata_title={output_name}", "--save_precision=bf16"]
-        if cfg.get("gradient_checkpointing", True):
+        if cfg.get("gradient_checkpointing", True) or prefix == "minimax_h3":  # H3 does not fit without it, and its offloader requires it
             train.append("--gradient_checkpointing")
         if cfg.get("save_every_n_epochs"):
             train.append(f"--save_every_n_epochs={cfg['save_every_n_epochs']}")
@@ -210,7 +211,7 @@ class MusubiService:
             if m.get("offload_inactive_dit"):
                 train.append("--offload_inactive_dit")
         # memory: fp8 base + block swap sized to the card
-        blocks = cls.blocks_to_swap(spec, vram)
+        blocks = cls.swap_for(spec, hw)
         if prefix in ("zimage", "qwen_image") and (m.get("fp8_base") or vram < 40):
             train += ["--fp8_base", "--fp8_scaled"]
         elif prefix in ("wan", "hv") and (m.get("fp8_base") or vram < 24):
@@ -219,12 +220,29 @@ class MusubiService:
             train.append(f"--blocks_to_swap={blocks}")
         if prefix == "minimax_h3":
             train += one_frame  # --task is already part of the model flags
+            if blocks:
+                # the guidance loss runs a second forward pass, after which the default offloader leaves block 0 on the CPU and the run aborts
+                train.append("--block_swap_h2d_only")
             if m.get("guidance_loss") and uncond_cache:
                 train += ["--h3_guidance_loss_scale=4.0", "--h3_guidance_loss_sigma_min=0.15", f"--h3_guidance_loss_uncond_cache={uncond_cache}"]
         steps = [{"name": "caching latents", "command": cache_lat}, {"name": "caching text encoder", "command": cache_te}, {"name": "training", "command": train}]
         for s in steps:
             s["cwd"] = root
         return steps
+
+    @classmethod
+    def swap_for(cls, spec: Dict[str, Any], hw: Dict[str, Any]) -> int:
+        """Block swap for the memory that is free now, not just the size of the card.
+
+        When another program (a video editor, a loaded LLM) holds several GB, Windows silently spills the rest of the model
+        into system memory and training crawls.  Swapping more blocks is much faster than that."""
+        total = float(hw.get("total_vram_gb") or 0)
+        free = float(hw.get("free_vram_gb") or total)
+        lacking = total - free - 2.5  # the table already allows for a normal desktop
+        normal = cls.blocks_to_swap(spec, total)
+        if lacking <= 0:
+            return normal
+        return min(cls.blocks_to_swap(spec, total - lacking), normal + math.ceil(lacking / 0.3))  # an fp8 block is about 0.3 GB
 
     @staticmethod
     def blocks_to_swap(spec: Dict[str, Any], vram_gb: float) -> int:
@@ -268,14 +286,14 @@ class MusubiService:
             if vram < 32:
                 cmd.append("--fp8_scaled")
                 if prefix == "qwen_image":
-                    cmd += ["--fp8_vl", f"--blocks_to_swap={cls.blocks_to_swap(spec, vram)}"]
+                    cmd += ["--fp8_vl", f"--blocks_to_swap={cls.swap_for(spec, hw)}"]
         else:
             vs = m.get("video_size", [480, 832])
             cmd += ["--video_size", str(vs[0]), str(vs[1]), f"--video_length={int(m.get('video_length', 33))}", "--output_type=both"]
             if prefix == "wan" and vram < 40:
                 cmd.append("--fp8")
                 if spec.get("checkpoint_size") == "14B":
-                    cmd.append(f"--blocks_to_swap={cls.blocks_to_swap(spec, vram)}")
+                    cmd.append(f"--blocks_to_swap={cls.swap_for(spec, hw)}")
         if lora is not None and scale > 0.001:
             cmd += [f"--lora_weight={lora}", f"--lora_multiplier={float(scale)}"]
         # ``--image_size`` takes two positional ints; argparse needs them as separate argv entries
