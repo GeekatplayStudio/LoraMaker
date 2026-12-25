@@ -187,6 +187,7 @@
             <div id="auto-extract-progress" style="display: none;">
               <div class="progress-bar-container"><div class="progress-bar-fill" id="auto-extract-fill" style="width: 0%;"></div></div>
               <div class="mono" id="auto-extract-msg" style="font-size: 0.74rem; color: var(--text-dim); margin-top: 4px;"></div>
+              <div class="mono" id="auto-extract-now" style="font-size: 0.72rem; color: var(--text-dim); margin-top: 2px;"></div>
               <button class="btn-secondary" id="btn-auto-cancel" style="margin-top: 6px; padding: 4px 10px; font-size: 0.75rem;">Cancel</button>
             </div>
           </div>
@@ -250,12 +251,26 @@
       </div>
 
       <div id="caption-progress" class="glass-panel" style="display: none; padding: 12px 18px; margin-bottom: 14px;">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; gap: 10px;">
           <span class="mono" id="caption-progress-title" style="font-weight: 600; color: #fde68a;">Captioning…</span>
-          <button class="btn-secondary" id="btn-caption-cancel" style="padding: 3px 10px; font-size: 0.75rem;">Cancel</button>
+          <span style="display: flex; gap: 6px;">
+            <button class="btn-secondary" id="btn-caption-copylog" style="padding: 3px 10px; font-size: 0.75rem;" title="Copy the full captioning log to the clipboard">Copy log</button>
+            <button class="btn-secondary" id="btn-caption-cancel" style="padding: 3px 10px; font-size: 0.75rem;">Cancel</button>
+            <button class="btn-secondary" id="btn-caption-close" style="padding: 3px 10px; font-size: 0.75rem; display: none;">Close</button>
+          </span>
         </div>
         <div class="progress-bar-container"><div class="progress-bar-fill" id="caption-progress-fill" style="width: 0%;"></div></div>
-        <div class="mono" id="caption-progress-msg" style="font-size: 0.75rem; color: var(--text-dim); margin-top: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"></div>
+        <!-- what is happening this second: stage, file, how long the stage has lasted -->
+        <div class="mono" id="caption-progress-now" style="font-size: 0.8rem; color: var(--text-main, #e5e7eb); margin-top: 8px;"></div>
+        <!-- model, where it runs, speed, time left, counts -->
+        <div class="mono" id="caption-progress-meta" style="font-size: 0.74rem; color: var(--text-dim); margin-top: 4px;"></div>
+        <!-- the request being sent, for debugging -->
+        <div class="mono" id="caption-progress-request" style="font-size: 0.7rem; color: var(--text-dim); margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: 0.8;"></div>
+        <div id="caption-progress-alert" style="display: none; font-size: 0.8rem; margin-top: 8px; padding: 8px 10px; border-radius: 6px; border: 1px solid rgba(239, 68, 68, 0.5); background: rgba(239, 68, 68, 0.12); color: #fca5a5;"></div>
+        <details id="caption-progress-details" style="margin-top: 8px;" open>
+          <summary style="cursor: pointer; font-size: 0.75rem; color: var(--text-dim);">Log</summary>
+          <pre class="mono" id="caption-progress-log" style="font-size: 0.72rem; color: var(--text-dim); max-height: 170px; overflow: auto; white-space: pre-wrap; margin: 6px 0 0; padding: 8px; background: rgba(10, 12, 16, 0.55); border-radius: 6px;"></pre>
+        </details>
       </div>
 
       <div id="dataset-audit-box" class="glass-panel" style="display: none; padding: 14px 18px; margin-bottom: 14px; font-size: 0.84rem;"></div>

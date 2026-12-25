@@ -125,8 +125,14 @@ def auto_extract(req: AutoExtractRequest):
         res = VideoService.auto_extract(req.video_path, out_dir, trigger, req.count, req.method, req.framing_mode, req.base_resolution or base_res,
                                         req.min_sharpness, req.dedupe_distance, req.start_frame, req.end_frame, progress=handle)
         if req.auto_caption and res["frames"] and not handle.cancelled:
-            handle.log(f"Captioning {len(res['frames'])} new frames…")
-            cap = VisionService.caption_project(req.project_dir, req.vision_model, False, req.caption_style, progress=handle)
+            handle.restart_progress()   # the caption step counts its own images
+            try:
+                cap = VisionService.caption_project(req.project_dir, req.vision_model, False, req.caption_style, progress=handle)
+            except RuntimeError as exc:
+                # the frames are saved and stay; only the caption step is reported as failed
+                handle.log(f"Captioning stopped: {exc}")
+                n = len(res["frames"])
+                cap = {"processed_count": 0, "failed_count": n, "failed": [{"file": "all new frames", "error": str(exc)}], "total_requested": n, "error": str(exc)}
             res["captioning"] = cap
         return res
 
@@ -151,7 +157,7 @@ def job_status(job_id: str = Query(...)):
     job = JobService.get(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
-    return job
+    return JobService.snapshot(job)
 
 
 @router.post("/job/cancel")

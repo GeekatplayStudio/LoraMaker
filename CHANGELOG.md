@@ -1,5 +1,20 @@
 # Changelog
 
+## 3.1.2 – captioning you can watch
+
+### Fixed
+- A stuck Ollama server made captioning wait up to 15 minutes per image with a frozen progress bar. The job now checks Ollama first, and stops with the reason after 3 minutes of silence (or two unanswered images).
+- Vision models with a thinking mode (qwen3-vl) could spend their whole answer on thoughts and return no caption; thinking is switched off for them.
+- Automatic frame extraction lost its result when the caption step failed; the frames are kept and the caption failure is reported.
+
+### Added
+- Live status for captioning: stage, file, seconds in that stage, model, GPU or CPU, seconds per image, time left, counts, a timestamped log with the request that was sent, and *Copy log*. A failed or partly failed run stays on screen until closed.
+- Warnings while it runs: Ollama silent for a long time, or the model running on the CPU.
+- Cancel interrupts a request that is waiting, not only between images.
+- `GET /api/captions/health`: server reachable, model installed, loaded, and where it runs.
+- Images are sent to the vision model at 768 px on the long side (`CAPTION_IMAGE_SIDE`); the files on disk are unchanged.
+- The caption model is loaded with a 4096-token context (`CAPTION_NUM_CTX`) instead of Ollama's default, which is 32768 on a 24 GB card. Measured on an RTX 3090 with `qwen2.5vl:7b`: 5.4 GB of video memory instead of 13.5 GB, and 1.3 s per image at either size.
+
 ## 3.1.1 – installers
 
 ### Fixed

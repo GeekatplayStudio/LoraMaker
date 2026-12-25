@@ -30,10 +30,17 @@ The studio is testing whether that trainer's Python environment really works, wh
 
 ## Captioning
 
-- **“No Ollama vision model is installed”**: `ollama pull qwen2.5vl:7b` (or `llama3.2-vision`, `qwen3-vl:8b`, `minicpm-v`). Restart nothing; press Refresh.
-- **Ollama offline**: start Ollama; check the host in Settings (`http://localhost:11434` by default).
+The captioning panel always shows the stage (checking Ollama, sending the image, waiting for the model, writing), the file, how long that stage has lasted, the model and whether it runs on the GPU, the speed and the time left. *Log* lists every step with its time and the request that was sent; *Copy log* puts it on the clipboard for an issue. `http://127.0.0.1:7860/api/captions/health?warm=true` runs the same checks by hand.
+
+- **“No answer from Ollama for 180 s”**: Ollama took the request and sent nothing back, so its server is stuck. Quit Ollama from the tray icon and start it again. The job stops by itself with this message instead of waiting on every image. Ollama's own log is `%LOCALAPPDATA%\Ollama\server.log`.
+- **“The model runs on the CPU”** (or “40% GPU”): Ollama found no graphics card, or not enough free graphics memory, when it loaded the model. Captions then take minutes instead of seconds. Close other programs that hold graphics memory and restart Ollama; if its log says `GPU discovery ... timed out` at start, restarting Ollama is the fix.
+- **Slow even on the GPU**: the first image includes loading the model; later ones are faster, and the model stays loaded for 15 minutes. Images are sent to the model at 768 px on the long side (`CAPTION_IMAGE_SIDE` changes that; the files on disk are not touched). The model is loaded with a 4096-token context (`CAPTION_NUM_CTX`; 0 keeps Ollama's default), which keeps its video memory small. A smaller vision model (`qwen3-vl:4b`, `gemma3:4b`) is faster than an 8B or 11B one.
+- **A slow machine needs more patience**: set `OLLAMA_LOAD_TIMEOUT` and `OLLAMA_FIRST_WORD_TIMEOUT` (seconds, default 180) before starting the studio.
+- **“Ollama is not reachable”**: start Ollama; check the host in Settings (`http://localhost:11434` by default).
+- **“Ollama does not have the model …”**: `ollama pull qwen3-vl:8b` (or `llama3.2-vision`, `minicpm-v`), then press Refresh.
+- **“returned an empty caption … spent its whole answer on thinking”**: pick a vision model without a thinking mode. Thinking is switched off automatically for models that allow it.
 - **Captions are wrong / too generic**: fill *subject description* and *style notes* in the project; use `tags` style for anime; re-caption with a bigger model. Captions are plain `.txt` files next to the images, edit them in the gallery.
-- **Batch job “failed”**: the status box shows the last error; individual failures do not stop the batch and leave those images uncaptioned.
+- **Some images failed**: the panel stays open and lists them with the reason; the others keep their captions. Failed images are left without a caption, never with an invented one.
 
 ## Training
 

@@ -20,10 +20,17 @@ class JobHandle:
     def __init__(self, job: Dict[str, Any]):
         self._job = job
         self._cancel = threading.Event()
+        self._abort_hooks: List[Callable[[], None]] = []
 
     # progress helpers used by workers
     def set_total(self, total: int) -> None:
         self._job["total"] = int(total)
+
+    def restart_progress(self, total: int = 0) -> None:
+        """A second stage of the same job (extract, then caption) counts from zero again."""
+        self._job["done"] = 0
+        self._job["total"] = int(total)
+        self._job["progress_percent"] = 0.0
 
     def advance(self, n: int = 1, message: Optional[str] = None) -> None:
         self._job["done"] = int(self._job.get("done", 0)) + n
@@ -33,10 +40,24 @@ class JobHandle:
             self.log(message)
 
     def log(self, message: str) -> None:
+        """One line for the user: shown as the job's message and kept, with its time, in the job log."""
         self._job["message"] = message
-        self._job["log"].append(message)
+        self._job["updated_at"] = time.time()
+        self._job["log"].append(f"{time.strftime('%H:%M:%S')}  {message}")
         if len(self._job["log"]) > 400:
             self._job["log"] = self._job["log"][-400:]
+
+    def update(self, **fields: Any) -> None:
+        """What the job is doing right now (phase, current file, counters...).  A changed phase restarts its clock."""
+        state = self._job.setdefault("state", {})
+        if "phase" in fields and fields["phase"] != state.get("phase"):
+            state["phase_started_at"] = time.time()
+        state.update(fields)
+        self._job["updated_at"] = time.time()
+
+    def on_abort(self, hook: Optional[Callable[[], None]]) -> None:
+        """Register (or clear with None) what Cancel must do to interrupt a blocking call, e.g. close a connection."""
+        self._abort_hooks = [hook] if hook else []
 
     def set_result(self, key: str, value: Any) -> None:
         self._job.setdefault("result", {})[key] = value
@@ -47,6 +68,11 @@ class JobHandle:
 
     def cancel(self) -> None:
         self._cancel.set()
+        for hook in list(self._abort_hooks):
+            try:
+                hook()
+            except Exception:  # noqa: BLE001 - cancelling must never fail
+                pass
 
 
 class JobService:
@@ -76,7 +102,9 @@ class JobService:
                 "result": {},
                 "error": None,
                 "started_at": time.time(),
+                "updated_at": time.time(),
                 "finished_at": None,
+                "state": {},
                 "meta": meta or {},
             }
             cls._jobs[job_id] = job
@@ -94,8 +122,9 @@ class JobService:
             except Exception as exc:  # noqa: BLE001
                 logger.exception("Job %s (%s) failed", job_id, job_type)
                 job["status"] = "failed"
-                job["error"] = f"{type(exc).__name__}: {exc}"
-                job["log"].append(job["error"])
+                job["error"] = str(exc) if isinstance(exc, RuntimeError) else f"{type(exc).__name__}: {exc}"
+                job["message"] = job["error"]
+                job["log"].append(f"{time.strftime('%H:%M:%S')}  FAILED: {job['error']}")
             finally:
                 job["finished_at"] = time.time()
 
@@ -105,6 +134,22 @@ class JobService:
     @classmethod
     def get(cls, job_id: str) -> Optional[Dict[str, Any]]:
         return cls._jobs.get(job_id)
+
+    @classmethod
+    def snapshot(cls, job: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """The job plus clocks computed now, so a page can show that a quiet job is alive and for how long."""
+        if not job:
+            return None
+        now = time.time()
+        end = job.get("finished_at") or now
+        out = dict(job)
+        out["elapsed_seconds"] = round(end - job["started_at"], 1)
+        out["idle_seconds"] = round(end - job.get("updated_at", job["started_at"]), 1)
+        state = dict(job.get("state") or {})
+        if state.get("phase_started_at"):
+            state["phase_seconds"] = round(end - state["phase_started_at"], 1)
+        out["state"] = state
+        return out
 
     @classmethod
     def latest(cls, job_type: str, scope: Optional[str] = None) -> Optional[Dict[str, Any]]:

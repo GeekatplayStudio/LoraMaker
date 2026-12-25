@@ -12,6 +12,8 @@ const Gallery = {
             if (confirm("Re-caption every image and overwrite the existing captions?")) this.batchCaption(true);
         });
         document.getElementById("btn-caption-cancel")?.addEventListener("click", () => this.cancelBatch());
+        document.getElementById("btn-caption-copylog")?.addEventListener("click", () => this.copyCaptionLog());
+        document.getElementById("btn-caption-close")?.addEventListener("click", () => { const b = document.getElementById("caption-progress"); if (b) b.style.display = "none"; });
         document.getElementById("btn-dataset-audit")?.addEventListener("click", () => this.audit());
         document.getElementById("btn-export-kohya")?.addEventListener("click", () => this.exportKohya());
         document.getElementById("btn-export-comfyui")?.addEventListener("click", () => this.exportComfyUI());
@@ -92,7 +94,19 @@ const Gallery = {
 
     async recaption(encodedPath) {
         const visionModel = document.getElementById("vision-model-select")?.value || AppState.bestVisionModel;
-        showToast("Asking Ollama for a caption…", "info");
+        const name = decodeURIComponent(encodedPath).split(/[\\/]/).pop();
+        // one line that counts the seconds, so a slow model does not look like a dead button
+        const container = document.getElementById("toast-container");
+        const note = document.createElement("div");
+        note.className = "toast toast-info";
+        container?.appendChild(note);
+        const started = Date.now();
+        const tick = () => {
+            const sec = Math.round((Date.now() - started) / 1000);
+            note.textContent = `Captioning ${name} with ${visionModel || "the default model"}: ${formatSeconds(sec)}` + (sec > 45 ? " (the first image is slow while the model loads)" : "");
+        };
+        tick();
+        const timer = setInterval(tick, 1000);
         try {
             const res = await fetch("/api/captions/generate", {
                 method: "POST", headers: { "Content-Type": "application/json" },
@@ -100,10 +114,14 @@ const Gallery = {
             });
             const data = await res.json();
             if (!res.ok) throw new Error(data.detail || "captioning failed");
-            showToast(`Caption (${data.model_used}): ${data.caption.slice(0, 80)}…`, "success");
+            const t = data.timing ? ` in ${formatSeconds(data.timing.seconds)}` : "";
+            showToast(`Caption (${data.model_used}${t}): ${data.caption.slice(0, 80)}…`, "success");
             this.refresh();
         } catch (e) {
             showToast("Captioning failed: " + e.message, "error");
+        } finally {
+            clearInterval(timer);
+            note.remove();
         }
     },
 
@@ -134,31 +152,97 @@ const Gallery = {
 
     watchBatch(jobId) {
         this.currentJobId = jobId;
-        const box = document.getElementById("caption-progress");
-        const fill = document.getElementById("caption-progress-fill");
-        const msg = document.getElementById("caption-progress-msg");
-        const title = document.getElementById("caption-progress-title");
+        const el = (id) => document.getElementById(id);
+        const box = el("caption-progress");
+        const show = (id, on, mode = "") => { const n = el(id); if (n) n.style.display = on ? mode : "none"; };
+        const text = (id, value) => { const n = el(id); if (n) n.textContent = value || ""; };
         if (box) box.style.display = "block";
+        show("caption-progress-alert", false);
+        show("btn-caption-cancel", true, "inline-block");
+        show("btn-caption-close", false);
+        text("caption-progress-title", "Captioning: starting…");
+        text("caption-progress-now", "Asking the server to start");
+        text("caption-progress-meta", ""); text("caption-progress-request", ""); text("caption-progress-log", "");
         if (this.captionPoll) clearInterval(this.captionPoll);
-        let lastDone = -1;
-        this.captionPoll = setInterval(async () => {
+        let lastDone = -1, misses = 0, lastLogLen = -1;
+        const poll = async () => {
+            let job;
             try {
-                const job = await fetch(`/api/captions/batch/status?job_id=${jobId}`).then(r => r.json());
-                if (fill) fill.style.width = `${job.progress_percent || 0}%`;
-                if (title) title.textContent = `Captioning ${job.done || 0}/${job.total || 0} (${job.progress_percent || 0}%)`;
-                if (msg) msg.textContent = job.message || "";
-                if (job.done !== lastDone && (job.done || 0) % 4 === 0) { lastDone = job.done; this.refreshQuiet(); }
-                if (["completed", "failed", "cancelled"].includes(job.status)) {
-                    clearInterval(this.captionPoll);
-                    this.captionPoll = null;
-                    const r = job.result || {};
-                    if (job.status === "completed") showToast(`Captioned ${r.processed_count}/${r.total_requested} images with ${r.model_used}${r.failed_count ? ` (${r.failed_count} failed)` : ""}`, r.failed_count ? "error" : "success");
-                    else showToast(`Captioning ${job.status}: ${job.error || ""}`, "error");
-                    this.refresh();
-                    setTimeout(() => { if (box) box.style.display = "none"; }, 5000);
+                job = await fetch(`/api/captions/batch/status?job_id=${jobId}`).then(r => r.json());
+                misses = 0;
+            } catch (e) {
+                // the page lost the server: say so instead of freezing on the last line
+                misses += 1;
+                if (misses >= 3) text("caption-progress-now", `The studio server is not answering (${misses} tries). Is its window still open?`);
+                return;
+            }
+            this.lastJob = job;
+            const st = job.state || {};
+            const fill = el("caption-progress-fill");
+            if (fill) fill.style.width = `${job.progress_percent || 0}%`;
+            const running = job.status === "running";
+            text("caption-progress-title", `Captioning ${job.done || 0}/${job.total || 0} (${job.progress_percent || 0}%)` + (running ? `, running for ${formatSeconds(job.elapsed_seconds)}` : `: ${job.status}`));
+            text("caption-progress-now", running ? (describeJobNow(job) || job.message || "Working…") : (job.message || ""));
+            const meta = [];
+            if (st.model) meta.push(`model ${st.model}` + (st.processor ? ` on ${st.processor}` : ""));
+            if (st.ok != null) meta.push(`${st.ok} captioned`);
+            if (st.failed) meta.push(`${st.failed} failed`);
+            if (st.avg_seconds) meta.push(`${st.avg_seconds} s per image`);
+            if (running && st.eta_seconds) meta.push(`about ${formatSeconds(st.eta_seconds)} left`);
+            text("caption-progress-meta", meta.join("  |  "));
+            text("caption-progress-request", running && st.request ? st.request : "");
+            const log = job.log || [];
+            const logBox = el("caption-progress-log");
+            if (logBox && log.length !== lastLogLen) {
+                lastLogLen = log.length;
+                logBox.textContent = log.join("\n");
+                logBox.scrollTop = logBox.scrollHeight;
+            }
+            const concern = describeJobConcern(job);
+            const alertBox = el("caption-progress-alert");
+            if (alertBox && running) {
+                alertBox.style.display = concern ? "block" : "none";
+                alertBox.style.borderColor = "rgba(245, 158, 11, 0.5)"; alertBox.style.background = "rgba(245, 158, 11, 0.1)"; alertBox.style.color = "#fde68a";
+                alertBox.textContent = concern || "";
+            }
+            if (job.done !== lastDone) { lastDone = job.done; this.refreshQuiet(); }
+            if (!running) {
+                clearInterval(this.captionPoll);
+                this.captionPoll = null;
+                show("btn-caption-cancel", false);
+                show("btn-caption-close", true, "inline-block");
+                const r = job.result || {};
+                const problems = job.status === "failed" || job.status === "cancelled" || r.failed_count > 0;
+                if (alertBox) {
+                    alertBox.style.display = problems ? "block" : "none";
+                    alertBox.style.borderColor = "rgba(239, 68, 68, 0.5)"; alertBox.style.background = "rgba(239, 68, 68, 0.12)"; alertBox.style.color = "#fca5a5";
+                    if (job.status === "failed") alertBox.textContent = `Captioning stopped: ${job.error || "unknown error"}`;
+                    else if (job.status === "cancelled") alertBox.textContent = `Cancelled after ${job.done || 0} of ${job.total || 0} images. Captions already written are kept.`;
+                    else if (r.failed_count) alertBox.textContent = `${r.failed_count} image(s) got no caption: ` + (r.failed || []).slice(0, 3).map(f => `${f.file}: ${f.error}`).join("  |  ") + (r.failed_count > 3 ? "  … (see the log)" : "");
                 }
-            } catch (e) { /* keep polling */ }
-        }, 1000);
+                if (job.status === "completed") showToast(`Captioned ${r.processed_count}/${r.total_requested} images with ${r.model_used}${r.failed_count ? ` (${r.failed_count} failed)` : ""} in ${formatSeconds(job.elapsed_seconds)}`, r.failed_count ? "error" : "success");
+                else showToast(`Captioning ${job.status}: ${job.error || ""}`, "error");
+                this.refresh();
+                // a clean run tidies itself away; anything else stays on screen until the user has read it
+                if (!problems) setTimeout(() => { if (box && !this.captionPoll) box.style.display = "none"; }, 8000);
+            }
+        };
+        poll();
+        this.captionPoll = setInterval(poll, 1000);
+    },
+
+    copyCaptionLog() {
+        const job = this.lastJob;
+        if (!job) return;
+        const st = job.state || {};
+        const lines = [
+            `Captioning job ${job.id}: ${job.status}, ${job.done}/${job.total}, ${formatSeconds(job.elapsed_seconds)}`,
+            `model: ${st.model || "?"}  runs on: ${st.processor || "?"}  captioned: ${st.ok ?? "?"}  failed: ${st.failed ?? 0}`,
+            st.request ? `last request: ${st.request}` : "",
+            job.error ? `error: ${job.error}` : "",
+            "", ...(job.log || []),
+        ].filter(l => l !== "");
+        navigator.clipboard.writeText(lines.join("\n")).then(() => showToast("Captioning log copied", "success"), () => showToast("Could not copy the log", "error"));
     },
 
     async refreshQuiet() {

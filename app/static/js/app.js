@@ -14,6 +14,49 @@ const AppState = {
 window.AppState = AppState;
 
 // Global helper: Show toast message
+// ---- background jobs: say what is happening right now -------------------------------------------------
+// The server reports a stage ("phase"), the file it is on and how long the stage has lasted.  These helpers
+// turn that into one line, so a quiet job never looks like a dead one.
+const JOB_PHASES = {
+    checking: "Checking Ollama",
+    sending: "Sending the image to Ollama",
+    waiting: "Ollama is loading the model / reading the image",
+    thinking: "The model is thinking",
+    writing: "The model is writing the caption",
+    finished: "Finished",
+};
+
+function formatSeconds(sec) {
+    sec = Math.max(0, Math.round(sec || 0));
+    if (sec < 60) return `${sec} s`;
+    const m = Math.floor(sec / 60), s = sec % 60;
+    return m < 60 ? `${m} min ${String(s).padStart(2, "0")} s` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} min`;
+}
+
+// One line: stage, file, time in this stage.  Empty when the job has no caption stage.
+function describeJobNow(job) {
+    const st = job.state || {};
+    if (!st.phase || st.phase === "finished") return "";
+    // while checking, the server's own line says which check ("Loading <model> into memory...")
+    let text = st.phase === "checking" && job.message ? job.message : (JOB_PHASES[st.phase] || st.phase);
+    if (st.current_file) text += `: ${st.current_file}`;
+    if (st.index && st.total) text += ` (image ${st.index} of ${st.total})`;
+    if (st.phase === "writing" && st.tokens) text += `, ${st.tokens} words so far`;
+    if (st.phase_seconds != null) text += `, ${formatSeconds(st.phase_seconds)}`;
+    return text;
+}
+
+// Null, or a warning when a stage is taking suspiciously long.
+function describeJobConcern(job) {
+    const st = job.state || {};
+    const t = st.phase_seconds || 0;
+    if (job.status !== "running") return null;
+    if ((st.phase === "waiting" || st.phase === "checking") && t > 150) return "Ollama has not answered for a long time. It may be stuck; the job stops by itself at 3 minutes and says why.";
+    if ((st.phase === "waiting" || st.phase === "checking") && t > 45) return "Still waiting for Ollama. The first image is slow while the model loads; later ones are faster.";
+    if (st.processor && st.processor !== "GPU") return `The model runs on the ${st.processor}, so each image is slow. Free graphics memory (close other AI programs) and restart Ollama to use the GPU.`;
+    return null;
+}
+
 function showToast(message, type = "info") {
     const container = document.getElementById("toast-container");
     if (!container) return;
@@ -340,3 +383,7 @@ async function setActiveProject(projectDir) {
         console.warn("Could not set active project:", e);
     }
 }
+
+window.describeJobNow = describeJobNow;
+window.describeJobConcern = describeJobConcern;
+window.formatSeconds = formatSeconds;

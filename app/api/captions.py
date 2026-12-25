@@ -89,7 +89,13 @@ def batch_status(job_id: Optional[str] = Query(None), project_dir: Optional[str]
     job = JobService.get(job_id) if job_id else JobService.latest("caption_batch", str(Path(project_dir).resolve()) if project_dir else None)
     if not job:
         return {"status": "idle"}
-    return job
+    return JobService.snapshot(job)
+
+
+@router.get("/health")
+def captioning_health(model_name: Optional[str] = Query(None), warm: bool = Query(False)):
+    """Is Ollama reachable, is the model installed, is it loaded, and does it run on the GPU?  warm=true also loads it."""
+    return VisionService.check_ready(model_name, warm=warm)
 
 
 @router.post("/batch/cancel")

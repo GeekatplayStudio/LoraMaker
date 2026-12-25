@@ -247,7 +247,14 @@ const Scrubber = {
                 const res = await fetch(`/api/video/job?job_id=${jobId}`);
                 const job = await res.json();
                 if (fill) fill.style.width = `${job.progress_percent || 0}%`;
-                if (msg) msg.textContent = `${label}: ${job.message || ""}`;
+                if (msg) msg.textContent = `${label} ${job.done || 0}/${job.total || 0}: ${job.message || ""}`;
+                const now = document.getElementById("auto-extract-now");
+                if (now) {
+                    const running = job.status === "running";
+                    const concern = running ? describeJobConcern(job) : null;
+                    now.textContent = running ? [describeJobNow(job) || `running for ${formatSeconds(job.elapsed_seconds)}`, concern].filter(Boolean).join("  |  ") : "";
+                    now.style.color = concern ? "#fde68a" : "";
+                }
                 if (["completed", "failed", "cancelled"].includes(job.status)) {
                     clearInterval(this.jobPoll);
                     this.jobPoll = null;
@@ -264,7 +271,11 @@ const Scrubber = {
                         showToast(`${label} ${job.status}: ${job.error || job.message || ""}`, "error");
                     }
                     if (window.Gallery) window.Gallery.refresh();
-                    setTimeout(() => { if (box) box.style.display = "none"; }, 4000);
+                    // a failure stays readable; a clean finish tidies itself away
+                    const captionTrouble = job.result && job.result.captioning && job.result.captioning.failed_count;
+                    if (job.status === "failed") { if (msg) msg.textContent = `${label} stopped: ${job.error || job.message || ""}`; }
+                    else if (captionTrouble) { if (msg) msg.textContent = `${label} finished, but ${captionTrouble} image(s) got no caption: ${(job.result.captioning.failed[0] || {}).error || ""}`; }
+                    else setTimeout(() => { if (box) box.style.display = "none"; }, 4000);
                 }
             } catch (e) { /* keep polling */ }
         }, 800);
