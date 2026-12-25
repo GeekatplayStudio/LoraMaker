@@ -244,10 +244,19 @@ function Get-ProcessesIn([string]$Dir) {
 
 function Assert-NotRunning([string]$Dir, [string]$What) {
     $procs = @(Get-ProcessesIn $Dir)
-    if ($procs.Count -gt 0) {
-        $ids = ($procs | ForEach-Object { "$($_.Name) (PID $($_.ProcessId))" }) -join ", "
-        Stop-Install "$What is still running from $Dir : $ids. Close the studio window (and stop any training), then run the installer again."
+    if ($procs.Count -eq 0) { return }
+    $studio = $false
+    $lines = @()
+    foreach ($p in $procs) {
+        $cl = "$($p.CommandLine)"
+        if ($cl -match "run_app\.py|uvicorn|lora_trainer_worker|train_network|musubi") { $studio = $true }
+        if ($cl.Length -gt 160) { $cl = $cl.Substring(0, 160) + "..." }
+        $lines += "    PID $($p.ProcessId): $cl"
     }
+    $who = "Another program is"
+    $fix = "Close it (Task Manager > Details shows the PID), then run the installer again."
+    if ($studio) { $who = "$What is"; $fix = "Close the studio window (and stop any training), then run the installer again." }
+    Stop-Install ("$who still using the environment $Dir, so its files cannot be changed:`n" + ($lines -join "`n") + "`n  $fix")
 }
 
 # Makes sure $Dir is a working virtual environment with pip.  Returns the path of its python.exe.
@@ -263,7 +272,7 @@ function Initialize-Venv {
     if ($state -ne "ok") { $py = Get-PythonOrStop -Preferred $Preferred -Explicit $Explicit -Exclude $Dir -InstallPython:$InstallPython -For $For }
     if ($state -like "broken*") {
         Write-Warn "The environment in $Dir cannot be used ($($state.Substring(8))). It will be rebuilt."
-        Assert-NotRunning $Dir "A program"
+        Assert-NotRunning $Dir "The studio"
         $looksLikeVenv = (Test-Path -LiteralPath (Join-Path $Dir "pyvenv.cfg")) -or (Test-Path -LiteralPath (Join-Path $Dir "Lib\site-packages"))
         if (-not $looksLikeVenv) { Stop-Install "$Dir exists but is not a Python virtual environment, so it was left alone. Move or delete that folder and run the installer again." }
         try {
